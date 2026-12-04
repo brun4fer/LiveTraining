@@ -110,17 +110,17 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       <header className="sticky top-0 z-40 border-b border-white/10 bg-pitch-950/90 backdrop-blur-xl">
         <div className="mx-auto flex max-w-[1800px] items-center justify-between gap-2 px-2 py-2 sm:gap-4 sm:px-4">
           <Link href="/" className="flex min-w-0 shrink-0 items-center gap-3">
-            <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border border-cyan-300/30 bg-cyan-300/10 text-cyan-200 shadow-glow">
+            <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border border-rose-300/30 bg-rose-300/10 text-rose-200 shadow-glow">
               <Dumbbell size={22} strokeWidth={2.2} />
             </span>
             <span className="min-w-0">
-              <span className="block truncate text-sm font-semibold text-cyan-100">{(account?.teamName || "TEAM").toUpperCase()} · LIVE TRAINING</span>
+              <span className="block truncate text-sm font-semibold text-rose-100">{(account?.teamName || "TEAM").toUpperCase()} · LIVE TRAINING</span>
               <span className="block truncate text-xs text-slate-400">Live training, replay and player analysis</span>
             </span>
           </Link>
 
           <div className="flex min-w-0 items-center gap-2">
-            <a href={PORTAL_URL} target="_blank" rel="noreferrer" className="inline-flex h-9 shrink-0 items-center gap-2 rounded-md px-2 text-xs text-cyan-100 transition hover:bg-cyan-300/10 hover:text-cyan-200" title="Abrir o All-in-One Football Ecosystem fora desta aplicação">
+            <a href={PORTAL_URL} target="_blank" rel="noreferrer" className="inline-flex h-9 shrink-0 items-center gap-2 rounded-md px-2 text-xs text-rose-100 transition hover:bg-rose-300/10 hover:text-rose-200" title="Abrir o All-in-One Football Ecosystem fora desta aplicação">
               <ArrowLeft size={16} /> <span className="hidden 2xl:inline">All-in-One</span>
             </a>
             <nav className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto rounded-lg border border-white/10 bg-white/[.03] p-1 sm:flex-none">
@@ -139,7 +139,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                     }}
                     className={cn(
                       "inline-flex h-9 shrink-0 items-center gap-2 rounded-md px-3 text-sm text-slate-300 transition hover:bg-white/[.08] hover:text-white",
-                      active && "bg-cyan-300/10 text-cyan-100 ring-1 ring-cyan-300/20",
+                      active && "bg-rose-300/10 text-rose-100 ring-1 ring-rose-300/20",
                     )}
                   >
                     <Icon size={16} />
