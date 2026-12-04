@@ -81,10 +81,10 @@ export function Dashboard() {
   return (
     <div className="space-y-5">
       <section className="grid gap-4 lg:grid-cols-[1fr_22rem]">
-        <div className="rounded-lg border border-white/10 bg-gradient-to-br from-white/[.08] to-cyan-300/[.04] p-5 shadow-panel">
+        <div className="rounded-lg border border-white/10 bg-gradient-to-br from-white/[.08] to-rose-300/[.04] p-5 shadow-panel">
           <div className="flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
             <div>
-              <p className="text-xs font-medium uppercase tracking-[.28em] text-cyan-200/80">Analysis hub</p>
+              <p className="text-xs font-medium uppercase tracking-[.28em] text-rose-200/80">Analysis hub</p>
               <h1 className="mt-2 text-2xl font-semibold text-white sm:text-3xl">{teamName} trainings</h1>
               <p className="mt-2 max-w-2xl text-sm leading-6 text-slate-400">Open a training, connect the camera and share a rewindable live recording with the full staff.</p>
             </div>
@@ -103,11 +103,11 @@ export function Dashboard() {
 
       <section className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
         {loading ? Array.from({ length: 6 }).map((_, index) => <Panel key={index} className="h-56 animate-pulse bg-white/[.035]" />) : trainings.length === 0 ? (
-          <Panel className="md:col-span-2 xl:col-span-3"><div className="flex min-h-72 flex-col items-center justify-center px-5 text-center"><Clapperboard className="text-cyan-200" size={42} /><h2 className="mt-4 text-lg font-semibold text-white">No trainings yet</h2><p className="mt-2 max-w-md text-sm text-slate-400">Create the first training to record exercises, tactical moments and individual player actions.</p><Link href="/trainings/new" className="mt-5"><Button variant="primary"><Plus size={17} />New training</Button></Link></div></Panel>
+          <Panel className="md:col-span-2 xl:col-span-3"><div className="flex min-h-72 flex-col items-center justify-center px-5 text-center"><Clapperboard className="text-rose-200" size={42} /><h2 className="mt-4 text-lg font-semibold text-white">No trainings yet</h2><p className="mt-2 max-w-md text-sm text-slate-400">Create the first training to record exercises, tactical moments and individual player actions.</p><Link href="/trainings/new" className="mt-5"><Button variant="primary"><Plus size={17} />New training</Button></Link></div></Panel>
         ) : filteredTrainings.length === 0 ? <Panel className="md:col-span-2 xl:col-span-3 p-8 text-center text-sm text-slate-400">No trainings found for “{query}”.</Panel> : filteredTrainings.map((training) => (
           <Panel key={training.id} className="flex min-h-60 flex-col justify-between overflow-hidden">
             <div className="p-4">
-              <div className="flex items-start justify-between gap-3"><div className="min-w-0"><h2 className="truncate text-lg font-semibold text-white">{training.title}</h2><p className="mt-1 truncate text-sm text-slate-400">{teamName} · {training.season}</p></div><Badge className="shrink-0 border-cyan-300/20 bg-cyan-300/10 text-cyan-100">{training.momentCount} moments</Badge></div>
+              <div className="flex items-start justify-between gap-3"><div className="min-w-0"><h2 className="truncate text-lg font-semibold text-white">{training.title}</h2><p className="mt-1 truncate text-sm text-slate-400">{teamName} · {training.season}</p></div><Badge className="shrink-0 border-rose-300/20 bg-rose-300/10 text-rose-100">{training.momentCount} moments</Badge></div>
               <div className="mt-4 grid gap-2 text-sm text-slate-400"><Info icon={<Calendar size={15} />} value={formatDate(training.trainingDate)} /><Info icon={<Dumbbell size={15} />} value={`${training.plannedExerciseCount} planned · ${training.exerciseCount} recorded · MC ${training.microcycleNumber} · TU ${training.trainingUnitNumber}`} /><Info icon={<Users size={15} />} value={`${training.participantCount} players · ${training.playerActionCount} actions`} /><Info icon={<Radio size={15} />} value={training.liveStatus === "LIVE" ? "Live recording in progress" : training.liveStatus === "ENDED" ? "Recording ready for review" : "Live session not started"} /></div>
             </div>
             <div className="flex items-center gap-2 border-t border-white/10 bg-black/10 p-3"><Link href={`/live/${training.id}`} className="min-w-0 flex-1"><Button variant="primary" className="w-full"><Play size={16} />Open Live Training</Button></Link><Link href={`/trainings/${training.id}/plan`}><Button size="icon" aria-label="Plan exercises and upload their videos" title="Exercises: plan and videos"><ListChecks size={16} /></Button></Link><Button size="icon" aria-label="Export training PDF" title="Export PDF" onClick={() => void exportPdf(training.id)}><FileDown size={16} /></Button><Button size="icon" aria-label="Edit training" onClick={() => void openEdit(training.id)}><Pencil size={16} /></Button><Button variant="danger" size="icon" aria-label="Delete training" onClick={() => void removeTraining(training)}><Trash2 size={16} /></Button></div>
@@ -125,7 +125,7 @@ function Stat({ label, value }: { label: string; value: number }) {
 }
 
 function Info({ icon, value }: { icon: React.ReactNode; value: string }) {
-  return <div className="flex min-w-0 items-center gap-2"><span className="text-cyan-200/80">{icon}</span><span className="truncate">{value}</span></div>;
+  return <div className="flex min-w-0 items-center gap-2"><span className="text-rose-200/80">{icon}</span><span className="truncate">{value}</span></div>;
 }
 
 function formatDate(value: string | null) {

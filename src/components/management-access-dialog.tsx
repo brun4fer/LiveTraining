@@ -48,9 +48,9 @@ export function ManagementAccessDialog({ configured, canDismiss, onDismiss, onUn
   }
 
   return <div className="fixed inset-0 z-[100] flex items-center justify-center bg-black/80 p-4 backdrop-blur-md">
-    <Panel className="relative w-full max-w-lg overflow-hidden border-cyan-300/20 bg-pitch-950 p-5 shadow-2xl sm:p-6">
+    <Panel className="relative w-full max-w-lg overflow-hidden border-rose-300/20 bg-pitch-950 p-5 shadow-2xl sm:p-6">
       {canDismiss ? <button type="button" aria-label="Close" onClick={onDismiss} className="absolute right-4 top-4 text-slate-500 hover:text-white"><X size={17} /></button> : null}
-      <div className="flex h-11 w-11 items-center justify-center rounded-lg border border-cyan-300/25 bg-cyan-300/10 text-cyan-200">
+      <div className="flex h-11 w-11 items-center justify-center rounded-lg border border-rose-300/25 bg-rose-300/10 text-rose-200">
         {setup ? <ShieldCheck size={21} /> : recovering ? <KeyRound size={21} /> : <LockKeyhole size={21} />}
       </div>
       <Label className="mt-4 block">Administrative protection</Label>
@@ -71,7 +71,7 @@ export function ManagementAccessDialog({ configured, canDismiss, onDismiss, onUn
         <Button variant="primary" className="w-full" disabled={busy}>{busy ? <Loader2 size={15} className="animate-spin" /> : <LockKeyhole size={15} />} {setup ? "Create password and unlock" : recovering ? "Reset password and unlock" : "Unlock management areas"}</Button>
       </form>
 
-      {configured ? <button type="button" onClick={() => { setRecovering((value) => !value); setError(null); }} className="mt-3 w-full text-center text-xs text-slate-500 hover:text-cyan-200">{recovering ? "Back to password entry" : "Forgot the management password?"}</button> : null}
+      {configured ? <button type="button" onClick={() => { setRecovering((value) => !value); setError(null); }} className="mt-3 w-full text-center text-xs text-slate-500 hover:text-rose-200">{recovering ? "Back to password entry" : "Forgot the management password?"}</button> : null}
 
       {!canDismiss ? <div className="mt-5 border-t border-white/10 pt-4"><p className="text-center text-[10px] uppercase tracking-[.14em] text-slate-600">Available without the management password</p><Link href="/reports" className="mt-2 inline-flex h-9 w-full items-center justify-center gap-2 rounded-md border border-white/10 bg-white/[.04] text-xs text-slate-300 hover:bg-white/[.08] hover:text-white"><BarChart3 size={14} />Reports</Link></div> : null}
     </Panel>

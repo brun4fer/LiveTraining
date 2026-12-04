@@ -66,7 +66,7 @@ export function MediaLibraryLinkPanel() {
     <Panel className="overflow-hidden">
       <div className="flex items-start justify-between gap-4 border-b border-white/10 p-4">
         <div>
-          <div className="flex items-center gap-2"><Cloud size={17} className="text-cyan-300" /><Label>Shared cloud library</Label></div>
+          <div className="flex items-center gap-2"><Cloud size={17} className="text-rose-300" /><Label>Shared cloud library</Label></div>
           <p className="mt-1 max-w-2xl text-xs text-slate-500">Link the same client workspace across Live Training, Player, Team and Opponent applications. Recordings remain private and are never matched using the username alone.</p>
         </div>
         {status?.linked ? <span className="inline-flex shrink-0 items-center gap-1 rounded-full border border-emerald-400/25 bg-emerald-400/10 px-2 py-1 text-[10px] font-semibold text-emerald-200"><Check size={11} />Linked</span> : null}
@@ -85,7 +85,7 @@ export function MediaLibraryLinkPanel() {
             {generated ? <div className="mt-3 flex gap-2"><Input readOnly value={generated.token} className="font-mono text-xs" /><Button onClick={() => void copyCode()}><Copy size={14} />Copy</Button></div> : <Button className="mt-3" disabled={working} onClick={() => void createCode()}>{working ? <Loader2 size={14} className="animate-spin" /> : <Link2 size={14} />}Create linking code</Button>}
           </div>
         </div>
-        {message ? <p className="text-xs text-cyan-100">{message}</p> : null}
+        {message ? <p className="text-xs text-rose-100">{message}</p> : null}
       </div>
     </Panel>
   );

@@ -35,7 +35,7 @@ export function PlayerActionEditDialog({ action, duration, onSave, onClose }: {
     <Panel className="w-full max-w-lg p-5"><div className="flex items-center justify-between"><div><Label>Edit player action</Label><h2 className="mt-1 text-lg font-bold text-white">{action.player.name}</h2></div><Button size="icon" variant="ghost" aria-label="Close" onClick={onClose}><X size={17} /></Button></div>
       <form className="mt-5 space-y-4" onSubmit={submit}>
         <div className="grid gap-3 sm:grid-cols-2"><TimeAdjuster label="Start" value={start} onMinus={() => adjustStart(-1)} onPlus={() => adjustStart(1)} /><TimeAdjuster label="End" value={end} onMinus={() => adjustEnd(-1)} onPlus={() => adjustEnd(1)} /></div>
-        <div className="rounded-lg border border-white/10 bg-black/15 px-3 py-2 text-center font-mono text-sm text-cyan-100">Preview: {formatTime(start)} – {formatTime(end)}</div>
+        <div className="rounded-lg border border-white/10 bg-black/15 px-3 py-2 text-center font-mono text-sm text-rose-100">Preview: {formatTime(start)} – {formatTime(end)}</div>
         <label className="grid gap-2"><Label>Notes</Label><TextArea className="min-h-20" value={notes} onChange={(event) => setNotes(event.target.value)} /></label>
         {error ? <p className="rounded-lg border border-red-400/25 bg-red-500/10 p-3 text-sm text-red-100">{error}</p> : null}
         <div className="flex justify-end gap-2"><Button type="button" onClick={onClose}>Cancel</Button><Button type="submit" variant="primary" disabled={saving}>{saving ? "Saving…" : "Save changes"}</Button></div>

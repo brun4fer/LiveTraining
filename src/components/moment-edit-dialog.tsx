@@ -51,7 +51,7 @@ export function MomentEditDialog({ moment, momentTypes, duration, onSave, onClos
       <form className="mt-5 space-y-4" onSubmit={submit}>
         <label className="grid gap-2"><Label>Type</Label><Select value={momentTypeId} onChange={(event) => setMomentTypeId(event.target.value)}>{momentTypes.map((type) => <option key={type.id} value={type.id}>{type.name}</option>)}</Select></label>
         <div className="grid gap-3 sm:grid-cols-2"><TimeAdjuster label="Start" value={start} onMinus={() => adjustStart(-1)} onPlus={() => adjustStart(1)} /><TimeAdjuster label="End" value={end} onMinus={() => adjustEnd(-1)} onPlus={() => adjustEnd(1)} /></div>
-        <div className="rounded-lg border border-white/10 bg-black/15 px-3 py-2 text-center font-mono text-sm text-cyan-100" aria-label="Clip preview interval">Preview: {formatTime(start)} – {formatTime(end)}</div>
+        <div className="rounded-lg border border-white/10 bg-black/15 px-3 py-2 text-center font-mono text-sm text-rose-100" aria-label="Clip preview interval">Preview: {formatTime(start)} – {formatTime(end)}</div>
         <label className="grid gap-2"><Label>Notes</Label><TextArea className="min-h-20" value={notes} onChange={(event) => setNotes(event.target.value)} /></label>
         {error ? <p className="rounded-lg border border-red-400/25 bg-red-500/10 p-3 text-sm text-red-100">{error}</p> : null}
         <div className="flex justify-end gap-2"><Button type="button" onClick={onClose}>Cancel</Button><Button type="submit" variant="primary" disabled={saving}>{saving ? "Saving…" : "Save changes"}</Button></div>

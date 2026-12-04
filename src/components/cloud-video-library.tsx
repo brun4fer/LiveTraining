@@ -22,7 +22,7 @@ export function CloudVideoLibrary({ assets, loading, error, attachingAssetId, on
       <Panel className="flex max-h-[80dvh] w-full max-w-2xl flex-col overflow-hidden">
         <div className="flex items-start justify-between gap-4 border-b border-white/10 p-4">
           <div>
-            <div className="flex items-center gap-2 text-cyan-200"><FolderOpen size={18} /><Label>Cloud library for this software</Label></div>
+            <div className="flex items-center gap-2 text-rose-200"><FolderOpen size={18} /><Label>Cloud library for this software</Label></div>
             <h2 className="mt-2 text-lg font-bold text-white">Choose an existing video</h2>
             <p className="mt-1 text-xs text-slate-400">Only videos uploaded in this software for this workspace are shown. Selecting one does not upload another copy.</p>
           </div>
@@ -40,13 +40,13 @@ export function CloudVideoLibrary({ assets, loading, error, attachingAssetId, on
           ) : assets.length ? (
             <div className="space-y-2">
               {assets.map((asset) => (
-                <button key={asset.id} type="button" disabled={Boolean(attachingAssetId)} onClick={() => onSelect(asset)} className="flex w-full items-center gap-3 rounded-md border border-white/10 bg-white/[.035] p-3 text-left transition hover:border-cyan-300/35 hover:bg-cyan-300/[.06] disabled:opacity-50">
-                  <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-md bg-cyan-300/10 text-cyan-200">{attachingAssetId === asset.id ? <Loader2 size={18} className="animate-spin" /> : <FileVideo size={18} />}</span>
+                <button key={asset.id} type="button" disabled={Boolean(attachingAssetId)} onClick={() => onSelect(asset)} className="flex w-full items-center gap-3 rounded-md border border-white/10 bg-white/[.035] p-3 text-left transition hover:border-rose-300/35 hover:bg-rose-300/[.06] disabled:opacity-50">
+                  <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-md bg-rose-300/10 text-rose-200">{attachingAssetId === asset.id ? <Loader2 size={18} className="animate-spin" /> : <FileVideo size={18} />}</span>
                   <span className="min-w-0 flex-1">
                     <span className="block truncate text-sm font-semibold text-white">{asset.fileName}</span>
                     <span className="mt-1 block text-xs text-slate-500">{formatBytes(Number(asset.fileSize))} · {formatTime(asset.durationSeconds)}{asset.uploadedAt ? ` · ${new Date(asset.uploadedAt).toLocaleDateString()}` : ""}</span>
                   </span>
-                  <span className="text-xs font-semibold text-cyan-200">Use video</span>
+                  <span className="text-xs font-semibold text-rose-200">Use video</span>
                 </button>
               ))}
             </div>

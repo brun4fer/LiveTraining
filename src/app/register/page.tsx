@@ -40,8 +40,8 @@ export default function RegisterPage() {
 
   return <div className="flex min-h-screen items-center justify-center px-4 py-8">
     <Panel className="w-full max-w-md p-7">
-      <span className="flex h-12 w-12 items-center justify-center rounded-lg bg-cyan-300/10 text-cyan-200"><UserPlus /></span>
-      <p className="mt-5 text-xs font-medium uppercase tracking-[.24em] text-cyan-200/80">Live Training</p>
+      <span className="flex h-12 w-12 items-center justify-center rounded-lg bg-rose-300/10 text-rose-200"><UserPlus /></span>
+      <p className="mt-5 text-xs font-medium uppercase tracking-[.24em] text-rose-200/80">Live Training</p>
       <h1 className="mt-2 text-2xl font-semibold text-white">Create your account</h1>
       <p className="mt-2 text-sm leading-6 text-slate-400">Create a private account for your team. After registration, you can create a team or join an existing workspace.</p>
 
@@ -55,7 +55,7 @@ export default function RegisterPage() {
         <Button variant="primary" disabled={busy}>{busy ? <Loader2 size={16} className="animate-spin" /> : <UserPlus size={16} />}{busy ? "Creating account…" : "Create account"}</Button>
       </form>
 
-      <p className="mt-5 text-center text-sm text-slate-500">Already have an account? <Link href="/login" className="font-medium text-cyan-300 hover:text-cyan-200">Sign in</Link></p>
+      <p className="mt-5 text-center text-sm text-slate-500">Already have an account? <Link href="/login" className="font-medium text-rose-300 hover:text-rose-200">Sign in</Link></p>
     </Panel>
   </div>;
 }
