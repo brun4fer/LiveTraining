@@ -1,6 +1,6 @@
 type TrainingPlanExercise = { name: string; description: string; diagramSvg: string };
 
-export type TrainingExercisesSession = { date: string; season: string; microcycle: string; trainingUnit: string };
+export type TrainingExercisesSession = { date: string; season: string; team?: string; microcycle: string; trainingUnit: string };
 export type TrainingExercisesPlanSummary = {
   id: string;
   name: string;

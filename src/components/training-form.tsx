@@ -15,7 +15,7 @@ import { uploadPlannedExerciseImage } from "@/lib/planned-exercise-image";
 type TrainingExercisesPlanSummary = {
   id: string;
   name: string;
-  session: { date: string; season: string; microcycle: string; trainingUnit: string };
+  session: { date: string; season: string; team?: string; microcycle: string; trainingUnit: string };
   updatedAt: string;
   exerciseCount: number;
 };
@@ -75,7 +75,7 @@ export function TrainingForm() {
   async function selectTrainingExercisesPlan(plan: TrainingExercisesPlanSummary) {
     const season = seasons.find((item) => item.name === plan.session.season);
     if (!season) {
-      setError(`Create the ${plan.session.season} season in Maintenance before importing this plan.`);
+      setError(`Create the ${plan.session.team ? `${plan.session.team} | ` : ""}{plan.session.season} season in Maintenance before importing this plan.`);
       return;
     }
     setImportingPlanId(plan.id);
