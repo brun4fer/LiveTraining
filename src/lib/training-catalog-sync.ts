@@ -1,4 +1,5 @@
-﻿import type { Player } from "@prisma/client";
+﻿import { resumePendingTrainingDeletions } from "@/lib/training-deletion";
+import type { Player } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { comparePlayerChanges, type SharedPlayerFields } from "@/lib/training-player-sync";
 import { requestTrainingExercises, updateTrainingExercisesPlayers, type ImportedTrainingPlayer } from "@/lib/training-exercises-import";
@@ -40,15 +41,16 @@ export function planTrainingPlayerSync(team: string, catalogPlayers: ImportedTra
 }
 
 /** Reconciles a workspace only after its owner explicitly links the workspace to a team. */
-export async function synchronizeTrainingCatalog(workspaceId: string, identity: Identity, dependencies = { db: prisma, request: requestTrainingExercises, update: updateTrainingExercisesPlayers }) {
+export async function synchronizeTrainingCatalog(workspaceId: string, identity: Identity, dependencies: { db: typeof prisma; request: typeof requestTrainingExercises; update: typeof updateTrainingExercisesPlayers; resume?: typeof resumePendingTrainingDeletions } = { db: prisma, request: requestTrainingExercises, update: updateTrainingExercisesPlayers, resume: resumePendingTrainingDeletions }) {
   const { db, request, update } = dependencies;
+  await dependencies.resume?.(workspaceId, identity);
   const binding = await db.trainingSyncBinding.findUnique({ where: { workspaceId } });
-  if (!binding) return { status: "unlinked" as const };
+  if (!binding || binding.archived) return { status: "unlinked" as const };
   if (binding.ssoSubject !== identity.ssoSubject) return { status: "different-owner" as const };
   const [catalog, localPlayers, localSeasons] = await Promise.all([
     request<{ players: ImportedTrainingPlayer[]; seasons: string[]; teams: string[] }>({ ...identity, action: "catalog" }, "Could not load Training Exercises catalogue."),
     db.player.findMany({ where: { workspaceId } }),
-    db.season.findMany({ where: { workspaceId }, select: { id: true, name: true } }),
+    db.season.findMany({ where: { workspaceId, archived: false }, select: { id: true, name: true } }),
   ]);
   const { remoteUpdates, additions, localChanges, localCreates } = planTrainingPlayerSync(binding.team, catalog.players ?? [], localPlayers);
   const snapshot = (binding.seasonSnapshot && typeof binding.seasonSnapshot === "object" && !Array.isArray(binding.seasonSnapshot) ? binding.seasonSnapshot : {}) as Record<string, string>;
@@ -70,7 +72,7 @@ export async function synchronizeTrainingCatalog(workspaceId: string, identity: 
     await update({ ...identity, updates: remoteUpdates, additions, seasons, seasonRenames });
   }
   await db.$transaction(async (tx) => {
-    for (const name of seasons) await tx.season.upsert({ where: { workspaceId_name: { workspaceId, name } }, update: {}, create: { workspaceId, name } });
+    for (const name of seasons) await tx.season.upsert({ where: { workspaceId_name: { workspaceId, name } }, update: { archived: false }, create: { workspaceId, name } });
     for (const change of localChanges) {
       const v = change.value;
       const changed = await tx.player.updateMany({ where: { id: change.id, workspaceId, updatedAt: change.updatedAt }, data: { name: v.name, shirtNumber: v.number ? Number(v.number) : null, position: v.position || null, photoDataUrl: v.photo || null, trainingExercisesId: change.externalId, active: v.active, trainingExercisesSnapshot: v } });
@@ -80,7 +82,7 @@ export async function synchronizeTrainingCatalog(workspaceId: string, identity: 
       const v = item.value;
       await tx.player.create({ data: { workspaceId, name: v.name, shirtNumber: v.number ? Number(v.number) : null, position: v.position || null, photoDataUrl: v.photo || null, trainingExercisesId: item.externalId, active: v.active, trainingExercisesSnapshot: v } });
     }
-    const currentSeasons = await tx.season.findMany({ where: { workspaceId }, select: { id: true, name: true } });
+    const currentSeasons = await tx.season.findMany({ where: { workspaceId, archived: false }, select: { id: true, name: true } });
     await tx.trainingSyncBinding.update({ where: { workspaceId }, data: { seasonSnapshot: Object.fromEntries(currentSeasons.map((season) => [season.id, season.name])) } });
   });
   return { status: "synced" as const };

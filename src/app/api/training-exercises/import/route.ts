@@ -11,10 +11,13 @@ export async function POST(request: Request) {
     const body = await readJson<{ projectId?: string; matches?: Record<string, string>; choices?: Record<string, "live" | "exercises"> }>(request);
     if (!body.projectId) throw new Error("Choose a Training Exercises project.");
     const plan = await getTrainingExercisesProject({ username: user.username, workspaceName: workspace.name, ssoSubject: user.ssoSubject, projectId: body.projectId });
+    const archivedSeason = await prisma.season.findFirst({ where: { workspaceId: workspace.id, name: plan.session.season, archived: true } });
+    if (archivedSeason) throw new Error("This season was removed. It cannot be used for a new training.");
     const players = plan.players ?? [];
     if (!plan.session.team) throw new Error("This training project has no team to link.");
     const binding = await prisma.trainingSyncBinding.findUnique({ where: { workspaceId: workspace.id } });
-    if (binding && (binding.ssoSubject !== user.ssoSubject || binding.team !== plan.session.team)) throw new Error("This Live Training workspace is already linked to another account or team.");
+    if (binding && (binding.ssoSubject !== user.ssoSubject || (!binding.archived && binding.team !== plan.session.team))) throw new Error("This Live Training workspace is already linked to another account or team.");
+    if (binding?.archived && binding.team !== plan.session.team && await prisma.training.count({ where: { workspaceId: workspace.id } })) throw new Error("This workspace contains the previous team's training history. Use a separate workspace for another team.");
     if (body.matches && new Set(Object.values(body.matches)).size !== Object.values(body.matches).length) throw new Error("Each Live Training player can only be linked once.");
     if (new Set(players.map((player) => player.id)).size !== players.length) throw new Error("The imported plan contains duplicate player identifiers.");
     const existingPlayers = await prisma.player.findMany({ where: { workspaceId: workspace.id } });
@@ -41,13 +44,13 @@ export async function POST(request: Request) {
       if (JSON.stringify(value) !== JSON.stringify(remote)) remoteUpdates.push({ id: player.id, expected: remote, value });
       return { player, local, value };
     });
-    const localSeasons = await prisma.season.findMany({ where: { workspaceId: workspace.id }, select: { name: true } });
+    const localSeasons = await prisma.season.findMany({ where: { workspaceId: workspace.id, archived: false }, select: { name: true } });
     await updateTrainingExercisesPlayers({ username: user.username, workspaceName: workspace.name, ssoSubject: user.ssoSubject, updates: remoteUpdates, seasons: localSeasons.map((season) => season.name) });
     const result = await prisma.$transaction(async (tx) => {
-      await tx.trainingSyncBinding.upsert({ where: { workspaceId: workspace.id }, update: {}, create: { workspaceId: workspace.id, ssoSubject: user.ssoSubject!, team: plan.session.team! } });
+      await tx.trainingSyncBinding.upsert({ where: { workspaceId: workspace.id }, update: { team: plan.session.team!, archived: false }, create: { workspaceId: workspace.id, ssoSubject: user.ssoSubject!, team: plan.session.team! } });
       for (const name of new Set([...(plan.seasons ?? []), plan.session.season])) {
         if (typeof name !== "string" || !name.trim() || name.length > 100) throw new Error("Invalid imported season.");
-        await tx.season.upsert({ where: { workspaceId_name: { workspaceId: workspace.id, name } }, update: {}, create: { workspaceId: workspace.id, name } });
+        await tx.season.upsert({ where: { workspaceId_name: { workspaceId: workspace.id, name } }, update: { archived: false }, create: { workspaceId: workspace.id, name } });
       }
       const season = await tx.season.findUniqueOrThrow({ where: { workspaceId_name: { workspaceId: workspace.id, name: plan.session.season } } });
       const imported = [];

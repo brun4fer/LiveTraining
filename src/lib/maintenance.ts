@@ -9,7 +9,7 @@ export function isMaintenanceResource(value: string): value is MaintenanceResour
 
 export async function listMaintenance(resource: MaintenanceResource) {
   const { workspace } = await requireWorkspace();
-  if (resource === "seasons") return prisma.season.findMany({ where: { workspaceId: workspace.id }, orderBy: [{ startDate: "desc" }, { name: "desc" }] });
+  if (resource === "seasons") return prisma.season.findMany({ where: { workspaceId: workspace.id, archived: false }, orderBy: [{ startDate: "desc" }, { name: "desc" }] });
   return prisma.player.findMany({ where: { workspaceId: workspace.id }, orderBy: [{ active: "desc" }, { shirtNumber: "asc" }, { name: "asc" }] });
 }
 

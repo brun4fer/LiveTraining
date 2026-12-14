@@ -117,6 +117,7 @@ model WorkspacePresence {
 }
 
 model Season {
+  archived    Boolean    @default(false)
   id          String     @id @default(cuid())
   name        String
   workspaceId String
@@ -443,10 +444,27 @@ model PlaylistItem {
 }
 
 model TrainingSyncBinding {
+  archived Boolean @default(false)
   workspaceId String @id
   ssoSubject String
   team String
   seasonSnapshot Json?
   updatedAt DateTime @updatedAt
   @@index([ssoSubject])
+}
+
+model TrainingDeletionOperation {
+  id String @id
+  workspaceId String
+  ssoSubject String
+  kind String
+  sourceId String
+  localId String?
+  team String?
+  remotePlayerIds Json?
+  deleteAssociated Boolean
+  status String @default("pending")
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  @@index([workspaceId, status])
 }

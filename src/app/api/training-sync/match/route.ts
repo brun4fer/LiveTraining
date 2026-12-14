@@ -16,7 +16,7 @@ export async function POST(request: Request) {
       prisma.player.findFirst({ where: { id: input.localId, workspaceId: workspace.id } }),
       requestTrainingExercises<{ players: ImportedTrainingPlayer[] }>({ ...identity, action: "catalog" }, "Could not load players."),
     ]);
-    if (!binding || binding.ssoSubject !== user.ssoSubject || !local || (local.trainingExercisesId && local.trainingExercisesId !== input.remoteId)) throw new Error("The player association is no longer available.");
+    if (!binding || binding.archived || binding.ssoSubject !== user.ssoSubject || !local || (local.trainingExercisesId && local.trainingExercisesId !== input.remoteId)) throw new Error("The player association is no longer available.");
     const remote = catalogue.players.find((p) => p.id === input.remoteId && p.team === binding.team);
     if (!remote || await prisma.player.findFirst({ where: { workspaceId: workspace.id, trainingExercisesId: remote.id, id: { not: local.id } } })) throw new Error("The Training Exercises player is already linked or unavailable.");
     const source: SharedPlayerFields = { name: remote.name, number: remote.number || "", position: remote.position || "", photo: remote.photo || "", active: !remote.archived };

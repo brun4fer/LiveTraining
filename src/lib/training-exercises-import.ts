@@ -38,6 +38,7 @@ export async function requestTrainingExercises<T>(body: Record<string, unknown>,
     headers: { "Content-Type": "application/json", Authorization: `Bearer ${settings.secret}` },
     body: JSON.stringify(body),
     cache: "no-store",
+    signal: AbortSignal.timeout(25000),
   });
   const payload = await response.json().catch(() => null) as (T & { error?: string }) | null;
   if (!response.ok) throw new Error(payload?.error || unavailableMessage);

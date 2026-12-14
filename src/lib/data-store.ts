@@ -108,7 +108,7 @@ export async function createTraining(input: Record<string, unknown>) {
   if (participantIds.length === 0) throw new Error("Select at least one player for this training.");
 
   const [season, playerCount] = await Promise.all([
-    prisma.season.findFirstOrThrow({ where: { id: seasonId, workspaceId: workspace.id } }),
+    prisma.season.findFirstOrThrow({ where: { id: seasonId, workspaceId: workspace.id, archived: false } }),
     prisma.player.count({ where: { id: { in: participantIds }, workspaceId: workspace.id, active: true } }),
   ]);
   if (playerCount !== participantIds.length) throw new Error("One or more selected players are unavailable.");
@@ -120,7 +120,13 @@ export async function createTraining(input: Record<string, unknown>) {
   if (importedPlan?.length) plannedExercises = importedPlan;
   const title = `${season.name} · MC ${microcycleNumber} · TU ${trainingUnitNumber}`;
 
-  const training = await prisma.training.create({
+  const training = await prisma.$transaction(async (tx) => {
+    await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtext(${workspace.id}))`;
+    const binding = await tx.trainingSyncBinding.findUnique({ where: { workspaceId: workspace.id } });
+    if (binding?.archived) throw new Error("This team was removed. Link a team before creating another training.");
+    await tx.season.findFirstOrThrow({ where: { id: seasonId, workspaceId: workspace.id, archived: false } });
+    if (await tx.player.count({ where: { id: { in: participantIds }, workspaceId: workspace.id, active: true } }) !== participantIds.length) throw new Error("One or more selected players are unavailable.");
+    return tx.training.create({
     data: {
       title,
       workspaceId: workspace.id,
@@ -138,6 +144,7 @@ export async function createTraining(input: Record<string, unknown>) {
       },
     },
     include: trainingInclude,
+    });
   });
   return serializeTraining(training as unknown as Record<string, unknown>);
 }
