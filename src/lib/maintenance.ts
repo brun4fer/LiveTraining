@@ -16,7 +16,16 @@ export async function listMaintenance(resource: MaintenanceResource) {
 export async function createMaintenance(resource: MaintenanceResource, input: Record<string, unknown>) {
   const { workspace } = await requireManagementWorkspace();
   try {
-    if (resource === "seasons") return prisma.season.create({ data: { ...seasonData(input), workspaceId: workspace.id } });
+    if (resource === "seasons") {
+      const data = seasonData(input);
+      return prisma.$transaction(async (tx) => {
+        await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${workspace.id}))`;
+        const existing = await tx.season.findUnique({ where: { workspaceId_name: { workspaceId: workspace.id, name: data.name } } });
+        if (existing && !existing.archived) throw new Error("A record with this name already exists.");
+        if (existing) return tx.season.update({ where: { id: existing.id }, data: { ...data, archived: false } });
+        return tx.season.create({ data: { ...data, workspaceId: workspace.id } });
+      });
+    }
     return prisma.player.create({ data: { ...playerData(input), workspaceId: workspace.id } });
   } catch (error) {
     if (isUniqueConstraintError(error)) throw new Error("A record with this name already exists.");

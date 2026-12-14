@@ -81,6 +81,6 @@ export async function importTrainingExercisesPlan(input: ImportInput & TrainingE
 }
 
 
-export async function updateTrainingExercisesPlayers(input: ImportInput & { updates: Array<{ id: string; expected: { name: string; number: string; position: string; photo: string; active?: boolean }; value: { name: string; number: string; position: string; photo: string; active?: boolean } }>; seasons: string[]; additions?: ImportedTrainingPlayer[]; seasonRenames?: Array<{ from: string; to: string }> }) {
-  return requestTrainingExercises<{ ok: boolean }>({ ...input, action: "update-players" }, "Could not update Training Exercises players.");
+export async function updateTrainingExercisesPlayers(input: ImportInput & { updates: Array<{ id: string; expected: { name: string; number: string; position: string; photo: string; active?: boolean }; value: { name: string; number: string; position: string; photo: string; active?: boolean } }>; seasons: string[]; additions?: ImportedTrainingPlayer[]; seasonRenames?: Array<{ from: string; to: string }>; restoreSeasons?: string[] }) {
+  return requestTrainingExercises<{ ok: boolean; seasons?: string[] }>({ ...input, action: "update-players" }, "Could not update Training Exercises players.");
 }
