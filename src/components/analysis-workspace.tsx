@@ -11,7 +11,7 @@ import { MomentEditDialog } from "@/components/moment-edit-dialog";
 import { Badge, Button, Label, Panel, Select } from "@/components/ui";
 import { useSoundPreference, VideoAudioToggle } from "@/components/video-audio-toggle";
 import { VideoFullscreenButton } from "@/components/video-controls";
-import type { AccountPayload, TrainingDetail, MomentRecord, MomentTypeRecord, PlayerActionRecord, SettingsPayload } from "@/lib/domain";
+import type { AccountPayload, LiveSessionRecord, TrainingDetail, MomentRecord, MomentTypeRecord, PlayerActionRecord, SettingsPayload } from "@/lib/domain";
 import { isExportPickerCancellation, pickExportDirectory, writeBlobToDirectory } from "@/lib/export-directory";
 import { isFilePickerCancellation, saveFullVideo } from "@/lib/full-video-download";
 import { apiFetch } from "@/lib/http";
@@ -91,8 +91,11 @@ export function AnalysisWorkspace({ trainingId }: { trainingId: string }) {
           if (active && remote) {
             setSourceUrl(remote.url);
             setDuration(trainingData.video.durationSeconds);
+            return;
           }
         }
+        const cloudSession = await apiFetch<LiveSessionRecord | null>(`/api/trainings/${trainingId}/live`).catch(() => null);
+        if (active && cloudSession?.segments.some((segment) => segment.status === "READY" && segment.playbackUrl)) router.replace(`/live/${trainingId}`);
       })
       .catch((error: Error) => setNotice(error.message))
       .finally(() => {
@@ -102,7 +105,7 @@ export function AnalysisWorkspace({ trainingId }: { trainingId: string }) {
         }
       });
     return () => { active = false; };
-  }, [trainingId]);
+  }, [router, trainingId]);
 
   useEffect(() => () => { if (sourceUrl) URL.revokeObjectURL(sourceUrl); }, [sourceUrl]);
 

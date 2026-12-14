@@ -12,6 +12,7 @@ type CameraRotation = 0 | 90 | 180 | 270;
 type WakeLockHandle = { release(): Promise<void>; addEventListener(type: "release", listener: () => void): void };
 type PairedSession = LiveSessionRecord & { publishUrl?: string | null; realtimeAvailable?: boolean; realtimeError?: string | null };
 type PreparedSegment = { id: string; uploadUrl: string; sequence: number };
+type PendingSegment = { sessionId: string; sequence: number; startedAtSeconds: number; blob: Blob; durationSeconds: number };
 type RotatedResources = { stream: MediaStream; video: HTMLVideoElement; stop(): void };
 type RemoteControl = { desiredBroadcasting: boolean; endRequested: boolean; commandVersion: number; expiresAt: string };
 
@@ -79,6 +80,8 @@ export function PhoneCameraSender({ token, trainingTitle }: { token: string; tra
   const reconnectAttemptsRef = useRef(0);
   const wakeLockRef = useRef<WakeLockHandle | null>(null);
   const pendingUploadTasksRef = useRef(new Set<Promise<void>>());
+  const failedSegmentsRef = useRef(new Map<number, PendingSegment>());
+  const retryingRef = useRef(new Set<number>());
   const commandBusyRef = useRef(false);
   const lastCommandVersionRef = useRef(0);
   const lastAcknowledgedVersionRef = useRef(0);
@@ -91,6 +94,7 @@ export function PhoneCameraSender({ token, trainingTitle }: { token: string; tra
   const [stopping, setStopping] = useState(false);
   const [connection, setConnection] = useState<"idle" | "connecting" | "live" | "reconnecting">("idle");
   const [pendingUploads, setPendingUploads] = useState(0);
+  const [failedUploads, setFailedUploads] = useState(0);
   const [warning, setWarning] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -165,6 +169,8 @@ export function PhoneCameraSender({ token, trainingTitle }: { token: string; tra
 
   const uploadSegment = useCallback(async (sessionId: string, sequence: number, startedAtSeconds: number, blob: Blob, durationSeconds: number) => {
     if (!blob.size || durationSeconds <= 0) return;
+    if (retryingRef.current.has(sequence)) return;
+    retryingRef.current.add(sequence);
     setPendingUploads((value) => value + 1);
     let prepared: PreparedSegment | null = null;
     try {
@@ -182,14 +188,27 @@ export function PhoneCameraSender({ token, trainingTitle }: { token: string; tra
         method: "PATCH",
         body: JSON.stringify({ liveSessionId: sessionId, durationSeconds, fileSize: blob.size }),
       });
-      setWarning(null);
+      failedSegmentsRef.current.delete(sequence);
+      setFailedUploads(failedSegmentsRef.current.size);
+      if (!failedSegmentsRef.current.size) setWarning(null);
     } catch (uploadError) {
-      if (prepared) void fetch(`/api/camera/${encodeURIComponent(token)}/segments/${prepared.id}?liveSessionId=${encodeURIComponent(sessionId)}`, { method: "DELETE" });
-      setWarning(`${uploadError instanceof Error ? uploadError.message : "Replay upload failed."} The live image is still transmitting.`);
+      failedSegmentsRef.current.set(sequence, { sessionId, sequence, startedAtSeconds, blob, durationSeconds });
+      setFailedUploads(failedSegmentsRef.current.size);
+      setWarning(`${uploadError instanceof Error ? uploadError.message : "Replay upload failed."} Keep this page open and retry the cloud upload.`);
     } finally {
+      retryingRef.current.delete(sequence);
       setPendingUploads((value) => Math.max(0, value - 1));
     }
   }, [token]);
+
+  const retryFailedUploads = useCallback(() => {
+    for (const segment of failedSegmentsRef.current.values()) {
+      if (retryingRef.current.has(segment.sequence)) continue;
+      const task = uploadSegment(segment.sessionId, segment.sequence, segment.startedAtSeconds, segment.blob, segment.durationSeconds);
+      pendingUploadTasksRef.current.add(task);
+      void task.finally(() => pendingUploadTasksRef.current.delete(task));
+    }
+  }, [uploadSegment]);
 
   const recordSegment = useCallback((sessionId: string, generation: number) => {
     const stream = outputRef.current;
@@ -204,7 +223,7 @@ export function PhoneCameraSender({ token, trainingTitle }: { token: string; tra
     recorder.ondataavailable = (event) => { if (event.data.size) chunks.push(event.data); };
     recorder.onstop = () => {
       if (segmentTimerRef.current !== null) window.clearTimeout(segmentTimerRef.current);
-      const durationSeconds = Math.min(15, Math.max(0.1, (performance.now() - startedAt) / 1000));
+      const durationSeconds = Math.max(0.1, (performance.now() - startedAt) / 1000);
       timelineRef.current = startedAtSeconds + durationSeconds;
       const blob = new Blob(chunks, { type: recorder.mimeType || mimeType || "video/webm" });
       if (broadcastingRef.current && generation === segmentGenerationRef.current) recordSegment(sessionId, generation);
@@ -241,6 +260,7 @@ export function PhoneCameraSender({ token, trainingTitle }: { token: string; tra
   }, []);
 
   async function startBroadcast(commandVersion?: number) {
+    if (failedSegmentsRef.current.size || pendingUploadTasksRef.current.size) throw new Error("Upload the remaining segments before starting another exercise.");
     setStarting(true);
     setError(null);
     setWarning(null);
@@ -303,6 +323,10 @@ export function PhoneCameraSender({ token, trainingTitle }: { token: string; tra
       setConnection("idle");
       await recorderStopped;
       await Promise.allSettled([...pendingUploadTasksRef.current]);
+      if (failedSegmentsRef.current.size) {
+        setWarning("Some segments have not reached the cloud. Keep this page open and retry the upload before ending the exercise.");
+        return;
+      }
       await releaseWakeLock();
       if (commandVersion !== undefined) {
         await apiFetch(`/api/camera/${encodeURIComponent(token)}/control`, {
@@ -373,7 +397,7 @@ export function PhoneCameraSender({ token, trainingTitle }: { token: string; tra
           } finally {
             commandBusyRef.current = false;
           }
-        } else if (!control.desiredBroadcasting && control.commandVersion > lastAcknowledgedVersionRef.current) {
+        } else if (!control.desiredBroadcasting && control.commandVersion > lastAcknowledgedVersionRef.current && !failedSegmentsRef.current.size && !pendingUploadTasksRef.current.size) {
           await apiFetch(`/api/camera/${encodeURIComponent(token)}/control`, {
             method: "PATCH",
             body: JSON.stringify({ state: "READY", commandVersion: control.commandVersion }),
@@ -396,6 +420,13 @@ export function PhoneCameraSender({ token, trainingTitle }: { token: string; tra
   // Command execution reads the current camera and broadcast state from refs.
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [cameraReady, token]);
+
+  useEffect(() => {
+    if (!broadcasting && !pendingUploads && !failedUploads) return;
+    const warn = (event: BeforeUnloadEvent) => { event.preventDefault(); event.returnValue = ""; };
+    window.addEventListener("beforeunload", warn);
+    return () => window.removeEventListener("beforeunload", warn);
+  }, [broadcasting, pendingUploads, failedUploads]);
 
   useEffect(() => {
     const visibility = () => { if (document.visibilityState === "visible" && broadcastingRef.current) void acquireWakeLock(); };
@@ -437,12 +468,12 @@ export function PhoneCameraSender({ token, trainingTitle }: { token: string; tra
       {broadcasting ? <span className="absolute left-3 top-3 rounded-md bg-red-600 px-2.5 py-1.5 text-xs font-bold text-white">● LIVE</span> : null}
     </Panel>
     {error ? <div role="alert" className="flex items-start gap-2 rounded-lg border border-red-400/30 bg-red-500/10 p-3 text-sm text-red-100"><AlertTriangle size={17} className="mt-0.5 shrink-0" /><span>{error}</span></div> : null}
-    {warning ? <div role="status" className="flex items-start gap-2 rounded-lg border border-amber-300/30 bg-amber-400/10 p-3 text-sm text-amber-50"><AlertTriangle size={17} className="mt-0.5 shrink-0" /><span>{warning}</span></div> : null}
+    {warning ? <div role="status" className="flex items-start gap-2 rounded-lg border border-amber-300/30 bg-amber-400/10 p-3 text-sm text-amber-50"><AlertTriangle size={17} className="mt-0.5 shrink-0" /><span>{warning}</span>{failedUploads > 0 && <Button type="button" onClick={retryFailedUploads}>Retry cloud upload</Button>}</div> : null}
     <Panel className="flex flex-col gap-2 p-3 sm:flex-row sm:items-center">
       <Select aria-label="Phone camera" value={deviceId} onChange={(event) => void changeDevice(event.target.value)} disabled={starting || stopping} className="sm:flex-1">{devices.length ? devices.map((device, index) => <option key={device.deviceId} value={device.deviceId}>{device.label || `Camera ${index + 1}`}</option>) : <option value="">Rear camera</option>}</Select>
       <Button onClick={() => void rotate()} disabled={!cameraReady || starting || stopping}><RotateCw size={15} />Rotate {rotation}°</Button>
       <span className="inline-flex min-h-10 items-center justify-center gap-2 rounded-md border border-rose-300/20 bg-rose-300/10 px-3 text-sm text-rose-100 sm:min-w-48">{starting || stopping ? <Loader2 size={15} className="animate-spin" /> : connection === "live" ? <Wifi size={15} /> : <WifiOff size={15} />}{stopping ? "Finalizing clips…" : starting ? "Starting from computer…" : broadcasting ? "Controlled by computer" : cameraReady ? "Waiting for computer" : "Camera not connected"}</span>
     </Panel>
-    <p className="px-1 text-center text-xs leading-5 text-slate-500">Keep this page open and the screen awake. The training computer controls the start, exercise intervals and end of the training. {pendingUploads ? `${pendingUploads} replay segment${pendingUploads === 1 ? "" : "s"} uploading.` : "Replay segments are up to date."}</p>
+    <p className="px-1 text-center text-xs leading-5 text-slate-500">Keep this page open and the screen awake. The training computer controls the start, exercise intervals and end of the training. {pendingUploads ? `${pendingUploads} replay segment${pendingUploads === 1 ? "" : "s"} uploading.` : failedUploads ? `${failedUploads} segment${failedUploads === 1 ? "" : "s"} still need to be uploaded.` : "Replay segments are up to date."}</p>
   </main>;
 }

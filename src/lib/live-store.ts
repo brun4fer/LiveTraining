@@ -8,7 +8,9 @@ import { createObjectUploadUrl, createPlaybackUrl } from "@/lib/r2";
 
 export const DEFAULT_LIVE_LEAD_SECONDS = 20;
 export const DEFAULT_PLAYER_LEAD_SECONDS = 15;
-const MAX_SEGMENT_SECONDS = 15;
+// Browser timers may be delayed when a tab is throttled; do not make a valid
+// recording impossible to upload solely because a segment ran longer.
+const MAX_SEGMENT_SECONDS = 600;
 
 export function liveMomentWindow(markedAtSeconds: number, leadSeconds = DEFAULT_LIVE_LEAD_SECONDS, minimumStartSeconds = 0) {
   if (!Number.isFinite(markedAtSeconds) || markedAtSeconds <= 0) throw new Error("The live playhead is not ready yet.");

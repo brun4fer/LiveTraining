@@ -17,7 +17,7 @@ import { YouTubePlayer } from "@/components/youtube-player";
 import type { AccountPayload, LiveSegmentRecord, LiveSessionRecord, TrainingDetail, MomentRecord, PlayerActionRecord, SettingsPayload } from "@/lib/domain";
 import { apiFetch } from "@/lib/http";
 import { closeWebRtcSession, publishCameraStream, receiveCameraStream, type BrowserWebRtcSession } from "@/lib/cloudflare-webrtc";
-import { getRememberedTrainingVideoParts, rememberTrainingVideoPart, type LocalTrainingVideoPart, type LocalVideoFileHandle } from "@/lib/local-video-store";
+import { getRememberedTrainingVideoParts, type LocalTrainingVideoPart } from "@/lib/local-video-store";
 import { getReplayEdge, locateReplayPosition } from "@/lib/live-replay";
 import { shouldUploadReplayFromOrigin } from "@/lib/replay-upload-origin";
 import { getPlannedExerciseVideoUrl } from "@/lib/remote-video-store";
@@ -25,6 +25,7 @@ import { SmartVideoExportSession } from "@/lib/smart-video-export";
 import { formatTime, roundTime } from "@/lib/time";
 import { downloadBlob, exportSegmentedMomentClip, planSegmentedMomentExport, type TimedVideoSource } from "@/lib/video-export";
 import { getYouTubeVideoId } from "@/lib/external-video";
+import { uploadCloudRecordingSegment } from "@/lib/cloud-recording-upload";
 
 const CAPTURE_MODE_KEY = "live-training-capture-mode";
 const CAMERA_ROTATIONS_KEY = "live-training-camera-rotations";
@@ -35,8 +36,7 @@ const captureProfiles = {
     width: 1920,
     height: 1080,
     frameRate: 30,
-    archiveVideoBitsPerSecond: 8_000_000,
-    replayVideoBitsPerSecond: 4_000_000,
+    replayVideoBitsPerSecond: 8_000_000,
     segmentMilliseconds: 10_000,
   },
   compatibility: {
@@ -44,8 +44,7 @@ const captureProfiles = {
     width: 1280,
     height: 720,
     frameRate: 25,
-    archiveVideoBitsPerSecond: 5_000_000,
-    replayVideoBitsPerSecond: 2_500_000,
+    replayVideoBitsPerSecond: 5_000_000,
     segmentMilliseconds: 10_000,
   },
 } as const;
@@ -60,7 +59,6 @@ type CaptureDiagnostics = {
   width: number | null;
   height: number | null;
   frameRate: number | null;
-  archiveMimeType: string | null;
   replayMimeType: string | null;
   reconnections: number;
   lastEvent: string;
@@ -81,9 +79,6 @@ type WirelessCameraStatus = {
 };
 type WirelessCameraCommandResult = WirelessCameraStatus & { session?: LiveSessionRecord };
 type ReplayTarget = { segmentId: string; offsetSeconds: number; autoplay: boolean; command: number };
-type LocalWritableFile = { write(data: Blob): Promise<void>; close(): Promise<void>; abort?(): Promise<void> };
-type LocalFileHandle = LocalVideoFileHandle & { createWritable(): Promise<LocalWritableFile> };
-type LocalDirectoryHandle = { getFileHandle(name: string, options: { create: true }): Promise<LocalFileHandle> };
 type RotatedCameraResources = {
   video: HTMLVideoElement;
   stream: MediaStream;
@@ -121,26 +116,10 @@ function codecLabel(mimeType: string | null) {
   return mimeType;
 }
 
-function supportedArchiveMimeType() {
-  const options = [
-    "video/mp4;codecs=avc1.42E01E,mp4a.40.2",
-    "video/mp4;codecs=avc1,mp4a.40.2",
-    "video/mp4;codecs=h264,aac",
-    "video/mp4",
-  ];
-  return options.find((type) => typeof MediaRecorder !== "undefined" && MediaRecorder.isTypeSupported(type)) || null;
-}
-
-function localRecordingFileName(title: string, partNumber: number) {
-  const safeTitle = title.normalize("NFKD").replace(/[\u0300-\u036f]/g, "").replace(/[^a-zA-Z0-9._-]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 80) || "live-training";
-  const timestamp = new Date().toISOString().replace(/[:.]/g, "-");
-  return `${safeTitle}-Exercise-${partNumber}-${timestamp}.mp4`;
-}
-
 function mergeLiveSession(current: LiveSessionRecord | null, next: LiveSessionRecord | null) {
   if (!next || !current || next.id !== current.id) return next;
-  const merged = new Map(current.segments.map((segment) => [segment.id, segment]));
-  for (const segment of next.segments) merged.set(segment.id, segment);
+  const merged = new Map(current.segments.map((segment) => [segment.sequence, segment]));
+  for (const segment of next.segments) merged.set(segment.sequence, segment);
   return { ...next, segments: [...merged.values()].sort((a, b) => a.sequence - b.sequence) };
 }
 
@@ -267,14 +246,6 @@ export function LiveWorkspace({ trainingId }: { trainingId: string }) {
   const recorderRef = useRef<MediaRecorder | null>(null);
   const recordingRef = useRef(false);
   const recorderTimerRef = useRef<number | null>(null);
-  const archiveRecorderRef = useRef<MediaRecorder | null>(null);
-  const archiveWriterRef = useRef<LocalWritableFile | null>(null);
-  const archiveWriteChainRef = useRef<Promise<void>>(Promise.resolve());
-  const archiveFinalizedRef = useRef<Promise<void> | null>(null);
-  const archiveFileNameRef = useRef<string | null>(null);
-  const archiveFileHandleRef = useRef<LocalFileHandle | null>(null);
-  const archiveDirectoryRef = useRef<LocalDirectoryHandle | null>(null);
-  const archivePartNumberRef = useRef(1);
   const archivePartStartedAtRef = useRef(0);
   const wirelessPartStartedAtRef = useRef(0);
   const localSegmentUrlsRef = useRef(new Map<number, string>());
@@ -286,6 +257,9 @@ export function LiveWorkspace({ trainingId }: { trainingId: string }) {
   const fetchedSequenceRef = useRef(-1);
   const replayCommandRef = useRef(0);
   const pendingUploadsRef = useRef(new Set<Promise<void>>());
+  const failedUploadsRef = useRef(new Map<number, LocalReplaySegment>());
+  const retryingSequencesRef = useRef(new Set<number>());
+  const missingSegmentsRef = useRef<number[]>([]);
   const presenceStateRef = useRef({ atLiveEdge: true, playheadSeconds: 0 });
   const cameraStreamGenerationRef = useRef(0);
   const cameraMuteTimerRef = useRef<number | null>(null);
@@ -304,7 +278,6 @@ export function LiveWorkspace({ trainingId }: { trainingId: string }) {
     width: null,
     height: null,
     frameRate: null,
-    archiveMimeType: null,
     replayMimeType: null,
     reconnections: 0,
     lastEvent: "Waiting for camera",
@@ -318,7 +291,8 @@ export function LiveWorkspace({ trainingId }: { trainingId: string }) {
   const [paused, setPaused] = useState(false);
   const [pausing, setPausing] = useState(false);
   const [stopping, setStopping] = useState(false);
-  const [localArchiveName, setLocalArchiveName] = useState<string | null>(null);
+  const [pendingCloudUploads, setPendingCloudUploads] = useState(0);
+  const [failedCloudUploads, setFailedCloudUploads] = useState(0);
   const [localParts, setLocalParts] = useState<LocalTrainingVideoPart[]>([]);
   const [atLiveEdge, setAtLiveEdge] = useState(true);
   const [replayTarget, setReplayTarget] = useState<ReplayTarget | null>(null);
@@ -442,9 +416,8 @@ export function LiveWorkspace({ trainingId }: { trainingId: string }) {
 
   useEffect(() => {
     const timer = window.setInterval(() => {
-      const cursor = fetchedSequenceRef.current;
       Promise.all([
-        apiFetch<LiveSessionRecord | null>(`/api/trainings/${trainingId}/live?afterSequence=${Math.max(-1, cursor)}`),
+        apiFetch<LiveSessionRecord | null>(`/api/trainings/${trainingId}/live`),
         apiFetch<TrainingDetail>(`/api/trainings/${trainingId}`),
       ]).then(([nextSession, nextTraining]) => {
         applySession(nextSession);
@@ -478,7 +451,6 @@ export function LiveWorkspace({ trainingId }: { trainingId: string }) {
     if (cameraMuteTimerRef.current !== null) window.clearTimeout(cameraMuteTimerRef.current);
     if (recorderTimerRef.current !== null) window.clearTimeout(recorderTimerRef.current);
     if (recorderRef.current?.state === "recording") recorderRef.current.stop();
-    if (archiveRecorderRef.current && archiveRecorderRef.current.state !== "inactive") archiveRecorderRef.current.stop();
     closeWebRtcSession(publisherSessionRef.current);
     closeWebRtcSession(viewerSessionRef.current);
     publisherSessionRef.current = null;
@@ -495,14 +467,14 @@ export function LiveWorkspace({ trainingId }: { trainingId: string }) {
   }, []);
 
   useEffect(() => {
-    if (!recording && !paused && !stopping) return;
+    if (!recording && !paused && !stopping && !pendingCloudUploads && !failedCloudUploads) return;
     const warnBeforeLeaving = (event: BeforeUnloadEvent) => {
       event.preventDefault();
       event.returnValue = "";
     };
     window.addEventListener("beforeunload", warnBeforeLeaving);
     return () => window.removeEventListener("beforeunload", warnBeforeLeaving);
-  }, [paused, recording, stopping]);
+  }, [paused, recording, stopping, pendingCloudUploads, failedCloudUploads]);
 
   useEffect(() => {
     if (cameraVideoRef.current && captureStreamRef.current) cameraVideoRef.current.srcObject = captureStreamRef.current;
@@ -1008,18 +980,14 @@ export function LiveWorkspace({ trainingId }: { trainingId: string }) {
       }
       closeWebRtcSession(publisherSessionRef.current);
       publisherSessionRef.current = null;
-      const completedPart = await stopLocalArchive(segmentTimelineCursorRef.current);
+      await Promise.allSettled([...pendingUploadsRef.current]);
       if (streamRef.current === failedStream) stopCameraStreams();
       else failedStream.getTracks().forEach((track) => track.stop());
       setPaused(true);
       setAtLiveEdge(false);
-      if (completedPart) {
-        setPlayheadSeconds(completedPart.startTimeSeconds);
-        setReplayTarget({ segmentId: `local-part-${completedPart.id}`, offsetSeconds: 0, autoplay: false, command: ++replayCommandRef.current });
-        setCameraProblem(`${message} Exercise ${completedPart.partNumber} was preserved as ${completedPart.fileName}. Secure the connection, then reconnect and continue.`);
-      } else {
-        setCameraProblem(`${message} Secure the connection, then reconnect and continue. Previously completed exercises remain available.`);
-      }
+      setCameraProblem(failedUploadsRef.current.size
+        ? `${message} Some segments have not reached the cloud. Keep this page open and retry the upload.`
+        : `${message} Recorded segments were sent to the cloud. Reconnect and continue.`);
     } catch (error) {
       if (streamRef.current === failedStream) stopCameraStreams();
       else failedStream.getTracks().forEach((track) => track.stop());
@@ -1139,8 +1107,7 @@ export function LiveWorkspace({ trainingId }: { trainingId: string }) {
         width: rotationToApply === 90 || rotationToApply === 270 ? trackSettings?.height ?? null : trackSettings?.width ?? null,
         height: rotationToApply === 90 || rotationToApply === 270 ? trackSettings?.width ?? null : trackSettings?.height ?? null,
         frameRate: trackSettings?.frameRate ?? null,
-        archiveMimeType: null,
-        replayMimeType: null,
+            replayMimeType: null,
         reconnections: current.reconnections + (reconnecting ? 1 : 0),
         lastEvent: reconnecting ? "Camera reconnected" : "Camera connected",
       }));
@@ -1160,147 +1127,21 @@ export function LiveWorkspace({ trainingId }: { trainingId: string }) {
     }
   }
 
-  async function chooseLocalRecordingFolder() {
-    const pickerWindow = window as Window & {
-      showDirectoryPicker?: (options?: { id?: string; mode?: "read" | "readwrite"; startIn?: string }) => Promise<LocalDirectoryHandle>;
-    };
-    if (!pickerWindow.showDirectoryPicker) {
-      setNotice("Folder recording requires desktop Chrome or Edge. Open Live Training there and try again.");
-      return null;
-    }
-    try {
-      return await pickerWindow.showDirectoryPicker.call(window, { id: "live-training-recordings", mode: "readwrite", startIn: "videos" });
-    } catch (error) {
-      if (error instanceof DOMException && error.name === "AbortError") setNotice("Live recording was not started because no local folder was selected.");
-      else setNotice(error instanceof Error ? error.message : "The selected folder could not be opened.");
-      return null;
-    }
-  }
-
-  async function startLocalArchive(directory: LocalDirectoryHandle, partNumber: number, startTimeSeconds: number) {
-    if (!captureStreamRef.current || !training) throw new Error("Connect the camera before creating the local recording.");
-    const fileName = localRecordingFileName(training.title, partNumber);
-    const fileHandle = await directory.getFileHandle(fileName, { create: true });
-    const writer = await fileHandle.createWritable();
-    const mimeType = supportedArchiveMimeType();
-    if (!mimeType) {
-      await writer.abort?.().catch(() => undefined);
-      throw new Error("This browser cannot record the complete training as MP4. Update Chrome or Edge and try again.");
-    }
-    let archiveRecorder: MediaRecorder;
-    try {
-      archiveRecorder = new MediaRecorder(captureStreamRef.current, {
-        mimeType,
-        videoBitsPerSecond: captureProfiles[captureMode].archiveVideoBitsPerSecond,
-        audioBitsPerSecond: 128_000,
-      });
-    } catch (error) {
-      await writer.abort?.().catch(() => undefined);
-      throw error;
-    }
-
-    archiveWriterRef.current = writer;
-    archiveRecorderRef.current = archiveRecorder;
-    archiveFileHandleRef.current = fileHandle;
-    archiveDirectoryRef.current = directory;
-    archivePartNumberRef.current = partNumber;
-    archivePartStartedAtRef.current = startTimeSeconds;
-    archiveWriteChainRef.current = Promise.resolve();
-    archiveFileNameRef.current = fileName;
-    setLocalArchiveName(fileName);
-    setCaptureDiagnostics((current) => ({ ...current, archiveMimeType: mimeType, lastEvent: `Recording exercise ${partNumber}` }));
-    let resolveFinalization!: () => void;
-    let rejectFinalization!: (reason?: unknown) => void;
-    archiveFinalizedRef.current = new Promise<void>((resolve, reject) => {
-      resolveFinalization = resolve;
-      rejectFinalization = reject;
-    });
-    archiveRecorder.ondataavailable = (event) => {
-      if (!event.data.size) return;
-      archiveWriteChainRef.current = archiveWriteChainRef.current.then(() => writer.write(event.data));
-      void archiveWriteChainRef.current.catch(() => undefined);
-    };
-    archiveRecorder.onerror = (event) => {
-      const recorderError = (event as Event & { error?: DOMException }).error;
-      const message = recorderError?.message || "The main MP4 recorder reported an error.";
-      setCaptureDiagnostics((current) => ({ ...current, lastEvent: `MP4 recorder error: ${message}` }));
-      void handleCameraLoss(message);
-    };
-    archiveRecorder.onstop = async () => {
-      try {
-        await archiveWriteChainRef.current;
-        await writer.close();
-        resolveFinalization();
-      } catch (error) {
-        await writer.abort?.().catch(() => undefined);
-        rejectFinalization(error);
-      } finally {
-        archiveRecorderRef.current = null;
-        archiveWriterRef.current = null;
-      }
-    };
-    archiveRecorder.start(1_000);
-  }
-
-  async function stopLocalArchive(endTimeSeconds = segmentTimelineCursorRef.current) {
-    const archiveRecorder = archiveRecorderRef.current;
-    const finalization = archiveFinalizedRef.current;
-    if (archiveRecorder && archiveRecorder.state !== "inactive") archiveRecorder.stop();
-    if (finalization) await finalization;
-    archiveFinalizedRef.current = null;
-    const fileHandle = archiveFileHandleRef.current;
-    const completed = await fileHandle?.getFile();
-    if (!completed || !fileHandle) return null;
-
-    const partNumber = archivePartNumberRef.current;
-    const startTimeSeconds = archivePartStartedAtRef.current;
-    const durationSeconds = Math.max(0.1, endTimeSeconds - startTimeSeconds);
-    let part: LocalTrainingVideoPart;
-    try {
-      part = await rememberTrainingVideoPart({
-        trainingId,
-        partNumber,
-        startTimeSeconds,
-        durationSeconds,
-        fileName: completed.name,
-        file: completed,
-      }, fileHandle);
-    } catch {
-      part = {
-        id: `${trainingId}:${partNumber}`,
-        trainingId,
-        partNumber,
-        startTimeSeconds,
-        durationSeconds,
-        fileName: completed.name,
-        file: completed,
-        savedAt: Date.now(),
-      };
-    }
-    const previousUrl = localPartUrlsRef.current.get(part.id);
-    if (previousUrl) URL.revokeObjectURL(previousUrl);
-    localPartUrlsRef.current.set(part.id, URL.createObjectURL(completed));
-    setLocalParts((current) => [...current.filter((item) => item.partNumber !== part.partNumber), part].sort((a, b) => a.partNumber - b.partNumber));
-    archiveFileHandleRef.current = null;
-    setLocalArchiveName(null);
-    return part;
-  }
-
   async function startRealtimePublisher(activeSession: LiveSessionRecord) {
     closeWebRtcSession(publisherSessionRef.current);
     publisherSessionRef.current = null;
-    if (!activeSession.publishUrl) return activeSession.realtimeError || "Cloudflare realtime sharing is not available. The recording remains local, but other devices cannot watch the camera live.";
+    if (!activeSession.publishUrl) return activeSession.realtimeError || "Realtime sharing is unavailable. The cloud recording continues, but other devices cannot watch the camera live.";
     if (!captureStreamRef.current) return "The camera stream is not available for realtime sharing.";
     try {
       const published = await publishCameraStream(captureStreamRef.current, activeSession.publishUrl);
       publisherSessionRef.current = published;
       published.peer.onconnectionstatechange = () => {
         if (!["failed", "disconnected"].includes(published.peer.connectionState) || publisherSessionRef.current !== published) return;
-        setNotice("Realtime camera sharing was interrupted. Local recording and cloud replay are still running.");
+        setNotice("Realtime camera sharing was interrupted. Cloud recording continues.");
       };
       return null;
     } catch (error) {
-      return `${error instanceof Error ? error.message : "Realtime camera sharing could not start."} Local recording and cloud replay are still available.`;
+      return `${error instanceof Error ? error.message : "Realtime camera sharing could not start."} Cloud recording remains available.`;
     }
   }
 
@@ -1406,8 +1247,8 @@ export function LiveWorkspace({ trainingId }: { trainingId: string }) {
   }
 
   async function startLive() {
-    const directory = archiveDirectoryRef.current || await chooseLocalRecordingFolder();
-    if (!directory) return;
+    if (!shouldUploadReplayFromOrigin(window.location)) { setNotice("Cloud recording requires HTTPS or localhost. Open Live Training through its secure address."); return; }
+    if (!navigator.onLine) { setNotice("Connect to the internet before starting cloud recording."); return; }
     if (!streamRef.current) {
       await connectCamera();
       if (!streamRef.current) return;
@@ -1428,6 +1269,8 @@ export function LiveWorkspace({ trainingId }: { trainingId: string }) {
         ...localParts.map((part) => part.startTimeSeconds + part.durationSeconds),
         0,
       );
+      archivePartStartedAtRef.current = segmentTimelineCursorRef.current;
+      const exercise = await startExerciseAt(segmentTimelineCursorRef.current);
       segmentStartedAtClockRef.current = Date.now();
       recordingRef.current = true;
       setRecording(true);
@@ -1435,22 +1278,11 @@ export function LiveWorkspace({ trainingId }: { trainingId: string }) {
       setCameraProblem(null);
       setAtLiveEdge(true);
       setReplayTarget(null);
-      try {
-        await startLocalArchive(directory, localParts.length + 1, segmentTimelineCursorRef.current);
-      } catch (archiveError) {
-        recordingRef.current = false;
-        setRecording(false);
-        await apiFetch(`/api/trainings/${trainingId}/live`, { method: "PATCH" }).catch(() => undefined);
-        setSession(null);
-        setNotice(archiveError instanceof Error ? archiveError.message : "The local recording file could not be created.");
-        return;
-      }
-      const exercise = await startExerciseAt(segmentTimelineCursorRef.current);
-      void recordNextSegment(next);
+      startSegmentSafely(next);
       const realtimeWarning = await startRealtimePublisher(next);
       setNotice(realtimeWarning
-        ? `Exercise ${exercise.number} started. A local copy is being saved as ${archiveFileNameRef.current}. ${realtimeWarning}`
-        : `Exercise ${exercise.number} started and the training is now shared with the staff.`);
+        ? `Exercise ${exercise.number} started. Recording is being sent to the cloud. ${realtimeWarning}`
+        : `Exercise ${exercise.number} started. Recording is being sent to the cloud.`);
     } catch (error) {
       setNotice(error instanceof Error ? error.message : "The live session could not be started.");
     }
@@ -1514,13 +1346,6 @@ export function LiveWorkspace({ trainingId }: { trainingId: string }) {
     const mimeType = supportedSegmentMimeType();
     const captureProfile = captureProfiles[captureMode];
     setCaptureDiagnostics((current) => ({ ...current, replayMimeType: mimeType }));
-    const cloudReplayEnabled = process.env.NEXT_PUBLIC_LIVE_CLOUD_REPLAY_ENABLED === "true" && shouldUploadReplayFromOrigin(window.location);
-    const preparation = cloudReplayEnabled
-      ? apiFetch<PreparedSegment>(`/api/live-sessions/${activeSession.id}/segments`, {
-          method: "POST",
-          body: JSON.stringify({ sequence, startedAtSeconds, mimeType }),
-        }).then((prepared) => ({ prepared, error: null })).catch((error: unknown) => ({ prepared: null, error }))
-      : Promise.resolve({ prepared: null, error: null });
     const chunks: BlobPart[] = [];
     const recorder = new MediaRecorder(captureStreamRef.current, {
       mimeType,
@@ -1542,74 +1367,73 @@ export function LiveWorkspace({ trainingId }: { trainingId: string }) {
       segmentStartedAtClockRef.current = 0;
       const blob = new Blob(chunks, { type: mimeType });
       if (blob.size) {
-        localReplaySegmentsRef.current.set(sequence, {
+        const segment = {
           sequence,
           startedAtSeconds,
           durationSeconds,
           mimeType,
           blob,
-        });
+        };
+        localReplaySegmentsRef.current.set(sequence, segment);
+        failedUploadsRef.current.set(sequence, segment);
+        setFailedCloudUploads(failedUploadsRef.current.size);
+        const localPlaybackUrl = URL.createObjectURL(blob);
+        localSegmentUrlsRef.current.set(sequence, localPlaybackUrl);
+        const localSegment: LiveSegmentRecord = { id: `local-${activeSession.id}-${sequence}`, sequence, startedAtSeconds, durationSeconds, mimeType, fileSize: String(blob.size), status: "READY", readyAt: new Date().toISOString(), playbackUrl: localPlaybackUrl, playbackUrlExpiresAt: null };
+        setSession((current) => current && current.id === activeSession.id ? { ...current, segments: [...current.segments.filter((item) => item.sequence !== sequence), localSegment].sort((a, b) => a.sequence - b.sequence) } : current);
+        queueCloudUpload(activeSession.id, segment);
+      } else {
+        missingSegmentsRef.current.push(sequence);
+        setNotice(`Recording segment ${sequence + 1} is empty and could not be uploaded.`);
       }
       // Begin the next independent recording immediately. Preparing and uploading
       // this completed segment must never introduce a gap in the camera capture.
-      if (recordingRef.current) void recordNextSegment(activeSession);
-      const upload = preparation.then(async ({ prepared, error }) => {
-        if (!blob.size) throw new Error(`Recording segment ${sequence + 1} contains no video data.`);
-        const localId = prepared?.id || `local-${activeSession.id}-${sequence}`;
-        const localPlaybackUrl = URL.createObjectURL(blob);
-        const previousUrl = localSegmentUrlsRef.current.get(sequence);
-        if (previousUrl) URL.revokeObjectURL(previousUrl);
-        localSegmentUrlsRef.current.set(sequence, localPlaybackUrl);
-        const localSegment: LiveSegmentRecord = {
-          id: localId,
-          sequence,
-          startedAtSeconds,
-          durationSeconds,
-          mimeType,
-          fileSize: String(blob.size),
-          status: "READY",
-          readyAt: new Date().toISOString(),
-          playbackUrl: localPlaybackUrl,
-          playbackUrlExpiresAt: null,
-        };
-        setSession((current) => current && current.id === activeSession.id
-          ? { ...current, segments: [...current.segments.filter((segment) => segment.sequence !== sequence), localSegment].sort((a, b) => a.sequence - b.sequence) }
-          : current);
-        if (!prepared) {
-          if (error) throw error instanceof Error ? error : new Error(`Cloud replay segment ${sequence + 1} could not be prepared.`);
-          return;
-        }
-        try {
-          const saved = await uploadSegment(activeSession.id, prepared, blob, durationSeconds);
-          setSession((current) => current && current.id === activeSession.id
-            ? { ...current, segments: [...current.segments.filter((segment) => segment.sequence !== sequence), saved].sort((a, b) => a.sequence - b.sequence) }
-            : current);
-          window.setTimeout(() => {
-            if (localSegmentUrlsRef.current.get(sequence) !== localPlaybackUrl) return;
-            URL.revokeObjectURL(localPlaybackUrl);
-            localSegmentUrlsRef.current.delete(sequence);
-          }, 1_000);
-        } catch (uploadError) {
-          await apiFetch(`/api/live-sessions/${activeSession.id}/segments/${prepared.id}`, { method: "DELETE" }).catch(() => undefined);
-          throw uploadError;
-        }
-      }).catch((error) => {
-        console.warn(`Cloud replay segment ${sequence + 1} was not uploaded. Local replay and recording continue.`, error);
-      });
-      pendingUploadsRef.current.add(upload);
-      void upload.finally(() => pendingUploadsRef.current.delete(upload));
+      if (recordingRef.current) startSegmentSafely(activeSession);
     };
     recorder.start();
     recorderTimerRef.current = window.setTimeout(() => { if (recorder.state === "recording") recorder.stop(); }, captureProfile.segmentMilliseconds);
   }
 
-  async function uploadSegment(liveSessionId: string, prepared: PreparedSegment, blob: Blob, durationSeconds: number) {
-    if (!blob.size) throw new Error(`Recording segment ${prepared.sequence + 1} contains no video data.`);
-    const response = await fetch(prepared.uploadUrl, { method: "PUT", headers: { "Content-Type": blob.type }, body: blob });
-    if (!response.ok) throw new Error(`Recording segment ${prepared.sequence + 1} could not be stored.`);
-    const saved = await apiFetch<LiveSegmentRecord>(`/api/live-sessions/${liveSessionId}/segments/${prepared.id}`, { method: "PATCH", body: JSON.stringify({ durationSeconds, fileSize: blob.size }) });
-    fetchedSequenceRef.current = Math.max(fetchedSequenceRef.current, saved.sequence);
-    return saved;
+  function startSegmentSafely(activeSession: LiveSessionRecord) {
+    void recordNextSegment(activeSession).catch((error: unknown) => {
+      recordingRef.current = false;
+      setRecording(false);
+      setPaused(true);
+      setNotice(`Recording stopped because the camera could not create a segment. ${error instanceof Error ? error.message : ""}`);
+    });
+  }
+
+  function queueCloudUpload(sessionId: string, segment: LocalReplaySegment) {
+    if (retryingSequencesRef.current.has(segment.sequence)) return;
+    retryingSequencesRef.current.add(segment.sequence);
+    setPendingCloudUploads(retryingSequencesRef.current.size);
+    if (retryingSequencesRef.current.size >= 3) setNotice("The cloud upload is falling behind the recording. Keep this page open and check the connection; pending video is held temporarily in memory.");
+    const upload = (async () => {
+      try {
+        const saved = await uploadCloudRecordingSegment(segment.blob, segment.durationSeconds, {
+          prepare: () => apiFetch<PreparedSegment>(`/api/live-sessions/${sessionId}/segments`, { method: "POST", body: JSON.stringify({ sequence: segment.sequence, startedAtSeconds: segment.startedAtSeconds, mimeType: segment.mimeType }) }),
+          upload: async (prepared, blob) => { const response = await fetch(prepared.uploadUrl, { method: "PUT", headers: { "Content-Type": blob.type }, body: blob }); if (!response.ok) throw new Error(`Recording segment ${prepared.sequence + 1} could not be stored.`); },
+          complete: async (prepared, blob, durationSeconds) => apiFetch<LiveSegmentRecord>(`/api/live-sessions/${sessionId}/segments/${prepared.id}`, { method: "PATCH", body: JSON.stringify({ durationSeconds, fileSize: blob.size }) }),
+        });
+        failedUploadsRef.current.delete(segment.sequence);
+        setFailedCloudUploads(failedUploadsRef.current.size);
+        setSession((current) => current && current.id === sessionId ? { ...current, segments: [...current.segments.filter((item) => item.sequence !== segment.sequence), saved].sort((a, b) => a.sequence - b.sequence) } : current);
+        const temporaryUrl = localSegmentUrlsRef.current.get(segment.sequence);
+        if (temporaryUrl) window.setTimeout(() => { if (localSegmentUrlsRef.current.get(segment.sequence) === temporaryUrl) { URL.revokeObjectURL(temporaryUrl); localSegmentUrlsRef.current.delete(segment.sequence); localReplaySegmentsRef.current.delete(segment.sequence); } }, 30_000);
+      } catch (error) {
+        setNotice(`Cloud upload failed for segment ${segment.sequence + 1}. Keep this page open and retry. ${error instanceof Error ? error.message : ""}`);
+      } finally {
+        retryingSequencesRef.current.delete(segment.sequence);
+        setPendingCloudUploads(retryingSequencesRef.current.size);
+      }
+    })();
+    pendingUploadsRef.current.add(upload);
+    void upload.finally(() => pendingUploadsRef.current.delete(upload));
+  }
+
+  function retryCloudUploads() {
+    if (!session) return;
+    for (const segment of failedUploadsRef.current.values()) queueCloudUpload(session.id, segment);
   }
 
   async function pauseRecording() {
@@ -1631,20 +1455,19 @@ export function LiveWorkspace({ trainingId }: { trainingId: string }) {
       }
       closeWebRtcSession(publisherSessionRef.current);
       publisherSessionRef.current = null;
-      const completedPart = await stopLocalArchive(segmentTimelineCursorRef.current);
-      if (!completedPart) throw new Error("The exercise recording could not be finalized.");
+      await Promise.allSettled([...pendingUploadsRef.current]);
       const exercise = await endExerciseAt(segmentTimelineCursorRef.current);
       stopCameraStreams();
       setCameraConnected(false);
       setPaused(true);
       setAtLiveEdge(false);
-      setPlayheadSeconds(completedPart.startTimeSeconds);
-      setReplayTarget({ segmentId: `local-part-${completedPart.id}`, offsetSeconds: 0, autoplay: false, command: ++replayCommandRef.current });
-      setNotice(`Exercise ${exercise.number} ended and was saved as ${completedPart.fileName}. All tagged clips remain available.`);
+      setPlayheadSeconds(archivePartStartedAtRef.current);
+      setReplayTarget(null);
+      setNotice(failedUploadsRef.current.size ? `Exercise ${exercise.number} ended. Some segments are not yet in the cloud. Keep this page open and retry.` : `Exercise ${exercise.number} ended and its recording is saved in the cloud.`);
     } catch (error) {
       recordingRef.current = false;
       setRecording(false);
-      setPaused(Boolean(localParts.length || archiveFileHandleRef.current === null));
+      setPaused(true);
       setNotice(error instanceof Error ? error.message : "The exercise recording could not be finalized.");
     } finally {
       setPausing(false);
@@ -1653,13 +1476,12 @@ export function LiveWorkspace({ trainingId }: { trainingId: string }) {
 
   async function resumeRecording() {
     if (!paused || !session || pausing || stopping) return;
-    const directory = archiveDirectoryRef.current || await chooseLocalRecordingFolder();
-    if (!directory) return;
+    if (!navigator.onLine || failedUploadsRef.current.size) { setNotice("Upload all pending segments before starting the next exercise."); return; }
     if (!streamRef.current) await connectCamera();
     if (!streamRef.current) return;
     try {
-      const partNumber = localParts.length + 1;
-      await startLocalArchive(directory, partNumber, segmentTimelineCursorRef.current);
+      archivePartStartedAtRef.current = segmentTimelineCursorRef.current;
+      const exercise = currentExercise || await startExerciseAt(segmentTimelineCursorRef.current);
       recordingRef.current = true;
       segmentStartedAtClockRef.current = Date.now();
       setRecording(true);
@@ -1667,8 +1489,7 @@ export function LiveWorkspace({ trainingId }: { trainingId: string }) {
       setCameraProblem(null);
       setAtLiveEdge(true);
       setReplayTarget(null);
-      const exercise = await startExerciseAt(segmentTimelineCursorRef.current);
-      void recordNextSegment(session);
+      startSegmentSafely(session);
       const realtimeWarning = await startRealtimePublisher(session);
       setNotice(realtimeWarning
         ? `Exercise ${exercise.number} started at ${formatTime(segmentTimelineCursorRef.current)}. ${realtimeWarning}`
@@ -1684,13 +1505,20 @@ export function LiveWorkspace({ trainingId }: { trainingId: string }) {
     setStopping(true);
     recordingRef.current = false;
     setRecording(false);
-    setPaused(false);
     if (recorderTimerRef.current !== null) window.clearTimeout(recorderTimerRef.current);
     const recorder = recorderRef.current;
     if (recorder?.state === "recording") await new Promise<void>((resolve) => { recorder.addEventListener("stop", () => resolve(), { once: true }); recorder.stop(); });
     closeWebRtcSession(publisherSessionRef.current);
     publisherSessionRef.current = null;
-    const finalizationResults = await Promise.allSettled([stopLocalArchive(segmentTimelineCursorRef.current), ...pendingUploadsRef.current]);
+    await Promise.allSettled([...pendingUploadsRef.current]);
+    if (failedUploadsRef.current.size) {
+      stopCameraStreams();
+      setCameraConnected(false);
+      setPaused(true);
+      setStopping(false);
+      setNotice("Some segments have not reached the cloud. Keep this page open, retry the upload, then end the training.");
+      return;
+    }
     if (currentExercise) await endExerciseAt(segmentTimelineCursorRef.current).catch(() => undefined);
     stopCameraStreams();
     setCameraConnected(false);
@@ -1700,16 +1528,8 @@ export function LiveWorkspace({ trainingId }: { trainingId: string }) {
       setAtLiveEdge(false);
       const latest = ended.segments.filter((segment) => segment.status === "READY" && segment.playbackUrl).at(-1);
       if (latest) openSegment(latest, 0, false, false);
-      const localFailed = finalizationResults[0]?.status === "rejected";
-      const completedPart = finalizationResults[0]?.status === "fulfilled" ? finalizationResults[0].value : null;
-      const lastPartNumber = completedPart?.partNumber || localParts.at(-1)?.partNumber || 0;
-      if (completedPart) {
-        setReplayTarget({ segmentId: `local-part-${completedPart.id}`, offsetSeconds: 0, autoplay: false, command: ++replayCommandRef.current });
-        setPlayheadSeconds(completedPart.startTimeSeconds);
-      }
-      setNotice(localFailed
-        ? "The training ended, but the current exercise file could not be finalized. Previously completed exercises remain available."
-        : `The training ended. ${Math.max(lastPartNumber, localParts.length)} exercise recording${Math.max(lastPartNumber, localParts.length) === 1 ? "" : "s"} saved.`);
+      setPaused(false);
+      setNotice(missingSegmentsRef.current.length ? `The training ended, but ${missingSegmentsRef.current.length} empty recording segment(s) could not be saved.` : "The training ended. All recording segments were saved in the cloud.");
     } catch (error) {
       setNotice(error instanceof Error ? error.message : "The live session could not be stopped cleanly.");
     } finally {
@@ -1845,7 +1665,11 @@ export function LiveWorkspace({ trainingId }: { trainingId: string }) {
     let available = cloudReplaySegmentsForMoment(moment);
     if (available) return available;
     if (!session) throw new Error("This live session is no longer available.");
-    setNotice("Finalizing the clip on the phone and loading it from the shared replay…");
+    setNotice("Finalizing the clip and loading it from the shared replay…");
+    if (recordingRef.current && recorderRef.current?.state === "recording") {
+      if (recorderTimerRef.current !== null) { window.clearTimeout(recorderTimerRef.current); recorderTimerRef.current = null; }
+      recorderRef.current.stop();
+    }
     const deadline = Date.now() + 20_000;
     while (Date.now() < deadline) {
       await new Promise<void>((resolve) => window.setTimeout(resolve, 800));
@@ -1855,7 +1679,7 @@ export function LiveWorkspace({ trainingId }: { trainingId: string }) {
       available = cloudReplaySegmentsForMoment(moment, cloudSegments);
       if (available) return available;
     }
-    throw new Error("The phone did not finish uploading the complete clip. Check the replay upload warning on the phone and the R2 CORS domain.");
+    throw new Error("The complete clip has not reached the cloud. Check the upload status and retry if necessary.");
   }
 
   async function exportMoment(moment: MomentRecord) {
@@ -1888,7 +1712,7 @@ export function LiveWorkspace({ trainingId }: { trainingId: string }) {
           if (ownsFallbackUrl) URL.revokeObjectURL(fallbackUrl);
         }
       } else {
-        const useLocalReplay = recordingRef.current || localReplaySegmentsRef.current.size > 0;
+        const useLocalReplay = localReplaySegmentsForMoment(moment) !== null;
         if (useLocalReplay) {
           const replaySegments = await waitForLocalReplaySegments(moment);
           const temporaryUrls = replaySegments.map((segment) => ({ url: URL.createObjectURL(segment.blob), segment }));
@@ -2014,9 +1838,16 @@ export function LiveWorkspace({ trainingId }: { trainingId: string }) {
   }
 
   async function removeCurrentTraining() {
+    if (recording || pendingCloudUploads || failedCloudUploads) throw new Error("End the recording and upload all segments before deleting this training.");
     await apiFetch(`/api/trainings/${trainingId}`, { method: "DELETE" });
     router.replace("/");
     router.refresh();
+  }
+
+  function guardCloudRecordingNavigation(event: React.MouseEvent<HTMLAnchorElement>) {
+    if (!recording && !pendingCloudUploads && !failedCloudUploads) return;
+    event.preventDefault();
+    setNotice("End the exercise and upload all pending segments before leaving this page.");
   }
 
   if (loading) return <div className="flex min-h-[65vh] items-center justify-center text-slate-400"><Loader2 className="mr-2 animate-spin" />Preparing Live Training…</div>;
@@ -2043,7 +1874,6 @@ export function LiveWorkspace({ trainingId }: { trainingId: string }) {
     `Rotation ${cameraRotation}°`,
     captureDiagnostics.width && captureDiagnostics.height ? `${captureDiagnostics.width}×${captureDiagnostics.height}` : "resolution pending",
     captureDiagnostics.frameRate ? `${Math.round(captureDiagnostics.frameRate)} fps` : "fps pending",
-    `MP4 ${codecLabel(captureDiagnostics.archiveMimeType)}`,
     `Replay ${codecLabel(captureDiagnostics.replayMimeType)}`,
     `${captureDiagnostics.reconnections} reconnect${captureDiagnostics.reconnections === 1 ? "" : "s"}`,
     captureDiagnostics.lastEvent,
@@ -2083,7 +1913,7 @@ export function LiveWorkspace({ trainingId }: { trainingId: string }) {
   return <div className="flex min-h-0 flex-col gap-2 xl:h-[calc(100dvh-6.5rem)] xl:overflow-hidden">
     <Panel className="flex shrink-0 flex-wrap items-stretch overflow-hidden xl:grid xl:grid-cols-[auto_minmax(0,1fr)_auto]">
       <div className="flex shrink-0 items-center gap-1 border-r border-white/10 px-1.5 max-md:w-full max-md:border-b max-md:border-r-0">
-        <Link href="/" title="Trainings" aria-label="Trainings" className="inline-flex h-8 items-center gap-1 rounded-md px-1.5 text-[10px] font-semibold text-slate-400 hover:bg-white/[.06] hover:text-white"><ArrowLeft size={12} /><span className="hidden 2xl:inline">Trainings</span></Link>
+        <Link href="/" onClick={guardCloudRecordingNavigation} title="Trainings" aria-label="Trainings" className="inline-flex h-8 items-center gap-1 rounded-md px-1.5 text-[10px] font-semibold text-slate-400 hover:bg-white/[.06] hover:text-white"><ArrowLeft size={12} /><span className="hidden 2xl:inline">Trainings</span></Link>
         <Badge className="max-w-36 truncate border-rose-300/25 bg-rose-300/10 text-[10px] text-rose-100" title={training.title}>Live: {training.title}</Badge>
         <button type="button" title="Edit training" aria-label="Edit training" onClick={() => setEditingTraining(true)} className="flex h-8 w-8 items-center justify-center rounded-md text-slate-500 hover:bg-white/[.06] hover:text-white"><Settings2 size={13} /></button>
         <button type="button" title="Copy live training link" aria-label="Copy live training link" onClick={() => void copyLiveLink()} className="flex h-8 w-8 items-center justify-center rounded-md text-slate-500 hover:bg-white/[.06] hover:text-white"><Copy size={13} /></button>
@@ -2099,7 +1929,8 @@ export function LiveWorkspace({ trainingId }: { trainingId: string }) {
         </Select>
         <Button size="sm" className="h-8 shrink-0 px-2 text-[10px]" title={`Rotate camera 90° clockwise · current rotation ${cameraRotation}°`} aria-label={`Rotate camera 90 degrees clockwise; current rotation ${cameraRotation} degrees`} onClick={() => void rotateCamera()} disabled={wirelessMode || recording || pausing || stopping}><RotateCw size={12} />{cameraRotation}°</Button>
         {cameraConnected || captureDiagnostics.reconnections > 0 ? <Badge className="hidden max-w-40 truncate border-rose-300/20 bg-rose-300/[.07] text-[9px] text-rose-100 2xl:inline-flex" title={captureDiagnosticSummary}><Activity size={11} />{captureDiagnostics.width && captureDiagnostics.height ? `${captureDiagnostics.width}×${captureDiagnostics.height}` : captureProfiles[captureMode].label} · {captureDiagnostics.reconnections}R</Badge> : null}
-        {wirelessMode ? <Badge className="hidden max-w-32 truncate border-rose-300/25 bg-rose-300/10 text-[9px] text-rose-100 2xl:inline-flex"><Smartphone size={11} />{wirelessCamera?.broadcasting ? "Phone live" : wirelessCamera?.ready ? "Phone ready" : wirelessCamera?.online ? "Allow camera" : "Phone offline"}</Badge> : (recording || stopping) && localArchiveName ? <Badge className="hidden max-w-28 truncate border-emerald-300/25 bg-emerald-300/10 text-[9px] text-emerald-100 2xl:inline-flex" title={`${stopping ? "Finalizing" : "Saving"} locally: ${localArchiveName}`}>{stopping ? "Finalizing file" : "Local copy"}</Badge> : paused && localParts.length ? <Badge className="hidden border-amber-300/25 bg-amber-300/10 text-[9px] text-amber-100 2xl:inline-flex">{localParts.length} exercise{localParts.length === 1 ? "" : "s"} saved</Badge> : null}
+        {wirelessMode ? <Badge className="hidden max-w-32 truncate border-rose-300/25 bg-rose-300/10 text-[9px] text-rose-100 2xl:inline-flex"><Smartphone size={11} />{wirelessCamera?.broadcasting ? "Phone live" : wirelessCamera?.ready ? "Phone ready" : wirelessCamera?.online ? "Allow camera" : "Phone offline"}</Badge> : activeLive || pendingCloudUploads || failedCloudUploads ? <Badge className="border-rose-300/25 bg-rose-300/10 text-[9px] text-rose-100">{pendingCloudUploads ? `${pendingCloudUploads} uploading` : failedCloudUploads ? `${failedCloudUploads} not uploaded` : recording ? "Recording to cloud" : "Cloud saved"}</Badge> : null}
+        {!wirelessMode && failedCloudUploads > pendingCloudUploads && <Button size="sm" type="button" onClick={retryCloudUploads}>Retry cloud upload</Button>}
         <Button
           size="icon"
           className="h-8 w-8"
@@ -2120,7 +1951,7 @@ export function LiveWorkspace({ trainingId }: { trainingId: string }) {
       </div>
     </Panel>
 
-    {displayedPlannedExercise ? <Panel className="flex shrink-0 items-center gap-3 overflow-hidden p-2"><div className="relative h-16 w-24 shrink-0 overflow-hidden rounded-md bg-black/30">{displayedPlannedExercise.imageUrl ? <Image unoptimized fill src={displayedPlannedExercise.imageUrl} alt={displayedPlannedExercise.name} className="object-contain" /> : <div className="flex h-full items-center justify-center text-[9px] text-slate-600">No image</div>}</div><div className="min-w-0 flex-1"><p className="text-[9px] font-bold uppercase tracking-[.16em] text-rose-300">Exercise {displayedPlannedExercise.number}{displayedPlannedExercise.durationMinutes ? ` · ${displayedPlannedExercise.durationMinutes} min` : ""}</p><p className="truncate text-sm font-semibold text-white">{displayedPlannedExercise.name}</p><p className="line-clamp-2 text-[10px] leading-4 text-slate-500">{displayedPlannedExercise.description || "No description added."}</p></div><Link href={`/trainings/${trainingId}/plan`}><Button size="sm"><Pencil size={13} />Plan</Button></Link></Panel> : null}
+    {displayedPlannedExercise ? <Panel className="flex shrink-0 items-center gap-3 overflow-hidden p-2"><div className="relative h-16 w-24 shrink-0 overflow-hidden rounded-md bg-black/30">{displayedPlannedExercise.imageUrl ? <Image unoptimized fill src={displayedPlannedExercise.imageUrl} alt={displayedPlannedExercise.name} className="object-contain" /> : <div className="flex h-full items-center justify-center text-[9px] text-slate-600">No image</div>}</div><div className="min-w-0 flex-1"><p className="text-[9px] font-bold uppercase tracking-[.16em] text-rose-300">Exercise {displayedPlannedExercise.number}{displayedPlannedExercise.durationMinutes ? ` · ${displayedPlannedExercise.durationMinutes} min` : ""}</p><p className="truncate text-sm font-semibold text-white">{displayedPlannedExercise.name}</p><p className="line-clamp-2 text-[10px] leading-4 text-slate-500">{displayedPlannedExercise.description || "No description added."}</p></div><Link href={`/trainings/${trainingId}/plan`} onClick={guardCloudRecordingNavigation}><Button size="sm"><Pencil size={13} />Plan</Button></Link></Panel> : null}
 
     {showExternalLink ? <Panel className="flex shrink-0 flex-col gap-2 border-rose-300/20 p-3 sm:flex-row sm:items-end"><label className="grid min-w-0 flex-1 gap-1"><span className="text-[10px] font-semibold uppercase tracking-[.16em] text-slate-500">YouTube video or live-stream link</span><input autoFocus type="url" value={externalLinkInput} onChange={(event) => setExternalLinkInput(event.target.value)} placeholder="https://www.youtube.com/watch?v=…" className="h-9 w-full rounded-md border border-white/10 bg-black/20 px-3 text-xs text-white outline-none placeholder:text-slate-600 focus:border-rose-300/50" /></label><Button variant="primary" className="h-9 shrink-0" disabled={startingExternalLink || !externalLinkInput.trim()} onClick={() => void startExternalLink()}>{startingExternalLink ? <Loader2 size={14} className="animate-spin" /> : <Link2 size={14} />}Show video</Button><Button className="h-9 shrink-0" onClick={() => setShowExternalLink(false)}>Cancel</Button><p className="text-[10px] leading-4 text-slate-500 sm:max-w-72">Everyone in this workspace who opens the training will see the same source. YouTube playback controls remain available in the player.</p></Panel> : null}
 
@@ -2189,7 +2020,7 @@ export function LiveWorkspace({ trainingId }: { trainingId: string }) {
               <div className="ml-1 flex h-8 items-center gap-2 rounded-md border border-emerald-300/25 bg-emerald-300/10 px-2 text-[10px] text-emerald-100"><Dumbbell size={12} />{currentExercise ? `Exercise ${currentExercise.number}${currentPlannedExercise ? ` · ${currentPlannedExercise.name}` : ""} active` : `${training.exercises.length} exercises recorded`}</div>
               <form className="ml-1 flex items-center gap-1 border-l border-white/10 pl-2" onSubmit={(event) => { event.preventDefault(); goToExactTime(); }}><input aria-label="Exact second" className="h-8 w-20 rounded-md border border-white/10 bg-black/20 px-2 font-mono text-[10px] text-white outline-none placeholder:text-slate-600 focus:border-rose-300/50" type="number" min="0" max={playbackEdgeSeconds || undefined} step="0.1" placeholder="Second" value={seekTime} onChange={(event) => setSeekTime(event.target.value)} disabled={!canReplay} /><Button type="submit" size="sm" className="h-8 px-2 text-[10px]" disabled={!canReplay || seekTime === ""}>Go</Button></form>
             </div></div>
-            <div className="flex shrink-0 items-center gap-2"><span className="hidden items-center gap-1 font-mono text-xs text-white sm:inline-flex"><Clock3 size={13} className="text-rose-200" />{formatTime(currentTime)} / {formatTime(plannedVideoMode ? plannedVideoDuration : liveEdgeSeconds)}</span><VideoAudioToggle compact soundEnabled={soundEnabled} onChange={setSoundEnabled} />{plannedVideoMode ? <Badge className="border-violet-300/25 bg-violet-300/10 text-violet-100"><Video size={11} />Exercise video</Badge> : <Link href={`/analysis/${trainingId}`} className="inline-flex h-8 items-center gap-1 rounded-md bg-rose-300 px-2 text-[10px] font-medium text-slate-950 transition hover:bg-rose-200">Review recording <ChevronsRight size={13} /></Link>}</div>
+            <div className="flex shrink-0 items-center gap-2"><span className="hidden items-center gap-1 font-mono text-xs text-white sm:inline-flex"><Clock3 size={13} className="text-rose-200" />{formatTime(currentTime)} / {formatTime(plannedVideoMode ? plannedVideoDuration : liveEdgeSeconds)}</span><VideoAudioToggle compact soundEnabled={soundEnabled} onChange={setSoundEnabled} />{plannedVideoMode ? <Badge className="border-violet-300/25 bg-violet-300/10 text-violet-100"><Video size={11} />Exercise video</Badge> : (!training.video && session?.segments.length ? <Badge className="border-rose-300/25 bg-rose-300/10 text-rose-100">Cloud replay</Badge> : <Link href={`/analysis/${trainingId}`} onClick={guardCloudRecordingNavigation} className="inline-flex h-8 items-center gap-1 rounded-md bg-rose-300 px-2 text-[10px] font-medium text-slate-950 transition hover:bg-rose-200">Review recording <ChevronsRight size={13} /></Link>)}</div>
           </div>
         </div>
       </Panel>
