@@ -121,7 +121,7 @@ export async function createTraining(input: Record<string, unknown>) {
   const title = `${season.name} · MC ${microcycleNumber} · TU ${trainingUnitNumber}`;
 
   const training = await prisma.$transaction(async (tx) => {
-    await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtext(${workspace.id}))`;
+    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${workspace.id}))`;
     const binding = await tx.trainingSyncBinding.findUnique({ where: { workspaceId: workspace.id } });
     if (binding?.archived) throw new Error("This team was removed. Link a team before creating another training.");
     await tx.season.findFirstOrThrow({ where: { id: seasonId, workspaceId: workspace.id, archived: false } });

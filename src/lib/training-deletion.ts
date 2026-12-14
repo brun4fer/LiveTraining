@@ -15,7 +15,7 @@ async function finish(operationId: string, identity: Identity) {
     await requestTrainingExercises({ ...identity, action: "delete-catalog", deletion: { operationId: operation.id, kind: operation.kind, id: operation.sourceId, deleteAssociated: operation.deleteAssociated } }, "Training Exercises could not complete the deletion. Retry the same action.");
   }
   await prisma.$transaction(async (tx) => {
-    await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtext(${operation.workspaceId}))`;
+    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${operation.workspaceId}))`;
     const claimed = await tx.trainingDeletionOperation.updateMany({ where: { id: operation.id, status: "pending", workspaceId: operation.workspaceId }, data: { status: "completed" } });
     if (!claimed.count) return;
     if (operation.kind === "player" && operation.localId) {
