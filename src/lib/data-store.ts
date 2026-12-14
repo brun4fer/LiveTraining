@@ -113,9 +113,10 @@ export async function createTraining(input: Record<string, unknown>) {
   ]);
   if (playerCount !== participantIds.length) throw new Error("One or more selected players are unavailable.");
   const selectedTrainingExercisesProjectId = optionalString(input.trainingExercisesProjectId);
-  const importedPlan = selectedTrainingExercisesProjectId
-    ? await importTrainingExercisesProject({ username: user.username, workspaceName: workspace.name, projectId: selectedTrainingExercisesProjectId })
-    : await importTrainingExercisesPlan({ username: user.username, workspaceName: workspace.name, date: trainingDate.toISOString().slice(0, 10), season: season.name, microcycle: String(microcycleNumber), trainingUnit: String(trainingUnitNumber) });
+  if (selectedTrainingExercisesProjectId && !user.ssoSubject) throw new Error("Link this account to All-in-One before importing a Training Exercises project.");
+  const importedPlan = !user.ssoSubject ? null : selectedTrainingExercisesProjectId
+    ? await importTrainingExercisesProject({ username: user.username, workspaceName: workspace.name, ssoSubject: user.ssoSubject, projectId: selectedTrainingExercisesProjectId })
+    : await importTrainingExercisesPlan({ username: user.username, workspaceName: workspace.name, ssoSubject: user.ssoSubject, date: trainingDate.toISOString().slice(0, 10), season: season.name, microcycle: String(microcycleNumber), trainingUnit: String(trainingUnitNumber) });
   if (importedPlan?.length) plannedExercises = importedPlan;
   const title = `${season.name} · MC ${microcycleNumber} · TU ${trainingUnitNumber}`;
 

@@ -10,6 +10,7 @@ import { Button, Input, Label, Panel, Select, TextArea } from "@/components/ui";
 import { PlannedExerciseDrafts, type PlannedExerciseDraft } from "@/components/planned-exercise-drafts";
 import type { AccountPayload, MaintenanceRecord, TrainingDetail } from "@/lib/domain";
 import { apiFetch } from "@/lib/http";
+import { comparePlayerChanges, type SharedPlayerFields } from "@/lib/training-player-sync";
 import { uploadPlannedExerciseImage } from "@/lib/planned-exercise-image";
 
 type TrainingExercisesPlanSummary = {
@@ -35,6 +36,7 @@ export function TrainingForm() {
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [syncWarning, setSyncWarning] = useState<string | null>(null);
   const [teamName, setTeamName] = useState("Team");
   const [trainingExercisesPlans, setTrainingExercisesPlans] = useState<TrainingExercisesPlanSummary[]>([]);
   const [plansLoading, setPlansLoading] = useState(false);
@@ -44,11 +46,17 @@ export function TrainingForm() {
   const [importingPlanId, setImportingPlanId] = useState<string | null>(null);
 
   useEffect(() => {
-    Promise.all([
+    void (async () => {
+      try {
+        const status = await apiFetch<{ team: string | null }>("/api/training-sync");
+        if (status.team) await apiFetch("/api/training-sync", { method: "POST", body: JSON.stringify({ team: status.team }) });
+      } catch (caught) { setSyncWarning(caught instanceof Error ? caught.message : "Training Exercises synchronization is unavailable."); }
+      return Promise.all([
       apiFetch<AccountPayload>("/api/account"),
       apiFetch<MaintenanceRecord[]>("/api/maintenance/seasons"),
       apiFetch<MaintenanceRecord[]>("/api/maintenance/players"),
-    ]).then(([account, seasonRows, playerRows]) => {
+      ]);
+    })().then(([account, seasonRows, playerRows]) => {
       setTeamName(account.teamName || "Team");
       setSeasons(seasonRows);
       const activePlayers = playerRows.filter((player) => player.active !== false);
@@ -73,21 +81,52 @@ export function TrainingForm() {
   }
 
   async function selectTrainingExercisesPlan(plan: TrainingExercisesPlanSummary) {
-    const season = seasons.find((item) => item.name === plan.session.season);
-    if (!season) {
-      setError(`Create the ${plan.session.team ? `${plan.session.team} | ` : ""}{plan.session.season} season in Maintenance before importing this plan.`);
-      return;
-    }
     setImportingPlanId(plan.id);
     setError(null);
     try {
-      const detail = await apiFetch<TrainingExercisesPlanDetail>(`/api/training-exercises/plans?projectId=${encodeURIComponent(plan.id)}`);
+      const [preview, existingPlayers] = await Promise.all([
+        apiFetch<TrainingExercisesPlanDetail & { players?: Array<{ id: string; name: string; number?: string; position?: string; photo?: string; archived?: boolean }>; participantIds?: string[] }>(`/api/training-exercises/plans?projectId=${encodeURIComponent(plan.id)}`),
+        apiFetch<MaintenanceRecord[]>("/api/maintenance/players"),
+      ]);
+      const matches: Record<string, string> = {};
+      const choices: Record<string, "live" | "exercises"> = {};
+      for (const player of preview.players ?? []) {
+        const linked = existingPlayers.find((existing) => existing.trainingExercisesId === player.id);
+        if (linked) {
+          const live: SharedPlayerFields = { name: linked.name, number: linked.shirtNumber == null ? "" : String(linked.shirtNumber), position: linked.position || "", photo: linked.photoDataUrl || "", active: linked.active !== false };
+          const remote: SharedPlayerFields = { name: player.name, number: player.number || "", position: player.position || "", photo: player.photo || "", active: !player.archived };
+          if (comparePlayerChanges(linked.trainingExercisesSnapshot ?? null, live, remote).kind === "conflict") {
+            if (window.confirm(`Player ${player.name} has different details in the two applications.\n\nOK: use Training Exercises.\nCancel: choose another option.`)) choices[player.id] = "exercises";
+            else if (window.confirm(`Use the Live Training details for ${linked.name}?\n\nCancel stops the import without changing this player.`)) choices[player.id] = "live";
+            else throw new Error("Import cancelled; no player details were changed.");
+          }
+          continue;
+        }
+        const duplicate = existingPlayers.find((existing) => existing.name.trim().toLocaleLowerCase() === player.name.trim().toLocaleLowerCase());
+        if (!duplicate) continue;
+        if (duplicate.trainingExercisesId) throw new Error(`The player ${player.name} is already linked to another player. Resolve the conflict before importing.`);
+        if (!window.confirm(`The player ${player.name} already exists in Live Training.\n\nTraining Exercises: number ${player.number || "?"}, ${player.position || "position not set"}\nLive Training: number ${duplicate.shirtNumber ?? "?"}, ${duplicate.position || "position not set"}\n\nAre these the same player? Choose Cancel if unsure.`)) throw new Error(`The player ${player.name} was not linked. No changes were made.`);
+        matches[player.id] = duplicate.id;
+        const live: SharedPlayerFields = { name: duplicate.name, number: duplicate.shirtNumber == null ? "" : String(duplicate.shirtNumber), position: duplicate.position || "", photo: duplicate.photoDataUrl || "", active: duplicate.active !== false };
+        const remote: SharedPlayerFields = { name: player.name, number: player.number || "", position: player.position || "", photo: player.photo || "", active: !player.archived };
+        if (comparePlayerChanges(null, live, remote).kind === "conflict") {
+          if (window.confirm(`Which details should be used for ${player.name}?\n\nOK: Training Exercises.\nCancel: choose another option.`)) choices[player.id] = "exercises";
+          else if (window.confirm(`Use the Live Training details for ${duplicate.name}?\n\nCancel stops the import.`)) choices[player.id] = "live";
+          else throw new Error("Import cancelled; no player details were changed.");
+        }
+      }
+      const imported = await apiFetch<{ season: MaintenanceRecord; players: MaintenanceRecord[]; plan: TrainingExercisesPlanDetail & { players?: Array<{ id: string }>; participantIds?: string[] } }>("/api/training-exercises/import", { method: "POST", body: JSON.stringify({ projectId: plan.id, matches, choices }) });
+      const detail = imported.plan;
+      const season = imported.season;
+      setSeasons((current) => [...current.filter((item) => item.id !== season.id), season]);
+      setPlayers((current) => [...current.filter((item) => !imported.players.some((player) => player.id === item.id)), ...imported.players]);
       setForm((current) => ({
         ...current,
         seasonId: season.id,
         trainingDate: detail.session.date,
         microcycleNumber: detail.session.microcycle,
         trainingUnitNumber: detail.session.trainingUnit,
+        participantIds: detail.participantIds === undefined ? current.participantIds : imported.players.filter((player) => detail.participantIds?.includes((player as MaintenanceRecord & { trainingExercisesId?: string }).trainingExercisesId || "")).map((player) => player.id),
       }));
       setPlannedExercises([]);
       setSelectedTrainingExercisesPlan({ ...plan, session: detail.session, exerciseCount: detail.exercises.length });
@@ -139,6 +178,7 @@ export function TrainingForm() {
     <Link href="/" className="inline-flex items-center gap-2 text-sm text-slate-400 hover:text-white"><ArrowLeft size={15} />Back to trainings</Link>
     <div className="flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between"><div><p className="text-xs font-bold uppercase tracking-[.22em] text-leaf-400">Preparation</p><h1 className="mt-2 text-3xl font-bold text-white">New {teamName} training</h1><p className="mt-2 text-sm text-slate-400">Define the training unit and choose the participating players.</p></div><div className="flex flex-wrap gap-2"><Button type="button" onClick={openTrainingExercisesPicker}><FolderInput size={15} />Import Training Exercises</Button><Link href="/maintenance"><Button><Wrench size={15} />Open Maintenance</Button></Link></div></div>
     <Panel className="p-5">{loading ? <div className="flex min-h-72 items-center justify-center text-slate-400"><Loader2 className="mr-2 animate-spin" />Loading configured options…</div> : <form onSubmit={submit} className="grid gap-5 lg:grid-cols-[minmax(0,1fr)_minmax(20rem,.8fr)]">
+      {syncWarning ? <div role="status" className="rounded-xl border border-amber-400/25 bg-amber-500/10 p-3 text-sm text-amber-100 lg:col-span-2">{syncWarning}</div> : null}
       {error ? <div className="rounded-xl border border-red-400/25 bg-red-500/10 p-3 text-sm text-red-100 lg:col-span-2">{error}</div> : null}
       {planPickerOpen ? <div className="rounded-xl border border-rose-300/20 bg-rose-300/[.04] p-4 lg:col-span-2"><div className="flex items-start justify-between gap-3"><div><Label>Saved Training Exercises projects</Label><p className="mt-1 text-xs text-slate-400">Choose a presentation to fill the session details and import its exercise diagrams and descriptions.</p></div><Button type="button" size="sm" onClick={() => setPlanPickerOpen(false)}><X size={14} />Close</Button></div>{plansLoading ? <div className="flex items-center gap-2 py-5 text-sm text-slate-400"><Loader2 size={15} className="animate-spin" />Loading saved projects…</div> : trainingExercisesPlans.length === 0 ? <p className="py-5 text-sm text-slate-400">No saved Training Exercises projects were found for this account.</p> : <div className="mt-4 grid gap-2 md:grid-cols-2">{trainingExercisesPlans.map((plan) => <button key={plan.id} type="button" disabled={importingPlanId !== null} onClick={() => void selectTrainingExercisesPlan(plan)} className="rounded-xl border border-white/10 bg-black/15 p-3 text-left transition hover:border-rose-300/50 hover:bg-rose-300/[.06] disabled:cursor-wait disabled:opacity-60"><div className="flex items-center justify-between gap-2"><div className="font-semibold text-white">{plan.name}</div>{importingPlanId === plan.id ? <Loader2 size={15} className="animate-spin text-rose-200" /> : null}</div><div className="mt-1 text-xs text-slate-300">{plan.session.season} · {plan.session.date} · MC {plan.session.microcycle} · TU {plan.session.trainingUnit}</div><div className="mt-2 text-[11px] font-semibold uppercase tracking-wide text-rose-200">{plan.exerciseCount} exercise{plan.exerciseCount === 1 ? "" : "s"}</div></button>)}</div>}</div> : null}
       <div className="grid content-start gap-5 sm:grid-cols-2">

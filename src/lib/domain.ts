@@ -201,6 +201,9 @@ export type MaintenanceRecord = {
   startDate?: string | null;
   endDate?: string | null;
   shirtNumber?: number | null;
+  trainingExercisesId?: string | null;
+  trainingExercisesSnapshot?: { name: string; number: string; position: string; photo: string } | null;
+  photoDataUrl?: string | null;
   position?: string | null;
   active?: boolean;
   createdAt: string;

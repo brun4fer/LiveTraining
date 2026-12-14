@@ -41,6 +41,7 @@ model User {
   id                   String              @id @default(cuid())
   name                 String
   username             String              @unique
+  ssoSubject           String?             @unique
   email                String?             @unique
   passwordHash         String?
   mustChangePassword   Boolean             @default(true)
@@ -135,6 +136,9 @@ model Player {
   name        String
   shirtNumber Int?
   position    String?
+  photoDataUrl String?
+  trainingExercisesId String?
+  trainingExercisesSnapshot Json?
   active      Boolean          @default(true)
   workspaceId String
   createdAt   DateTime         @default(now())
@@ -144,6 +148,7 @@ model Player {
   actions     PlayerAction[]
 
   @@unique([workspaceId, name])
+  @@unique([workspaceId, trainingExercisesId])
   @@index([workspaceId, active])
 }
 
@@ -435,4 +440,13 @@ model PlaylistItem {
 
   @@unique([playlistId, momentId])
   @@index([momentId])
+}
+
+model TrainingSyncBinding {
+  workspaceId String @id
+  ssoSubject String
+  team String
+  seasonSnapshot Json?
+  updatedAt DateTime @updatedAt
+  @@index([ssoSubject])
 }

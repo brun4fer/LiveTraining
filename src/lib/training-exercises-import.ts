@@ -1,3 +1,5 @@
+export type ImportedTrainingPlayer = { id: string; team: string; name: string; number?: string; position?: string; photo?: string; archived?: boolean };
+
 type TrainingPlanExercise = { name: string; description: string; diagramSvg: string };
 
 export type TrainingExercisesSession = { date: string; season: string; team?: string; microcycle: string; trainingUnit: string };
@@ -13,10 +15,13 @@ export type TrainingExercisesPlanDetail = {
   name: string;
   session: TrainingExercisesSession;
   exercises: TrainingPlanExercise[];
+  players?: ImportedTrainingPlayer[];
+  participantIds?: string[];
+  seasons?: string[];
 };
 
-type ImportedTrainingPlan = { id: string; name: string; session?: TrainingExercisesSession; exercises?: TrainingPlanExercise[] };
-type ImportInput = { username: string; workspaceName: string };
+type ImportedTrainingPlan = { id: string; name: string; session?: TrainingExercisesSession; exercises?: TrainingPlanExercise[]; players?: ImportedTrainingPlayer[] };
+type ImportInput = { username: string; workspaceName: string; ssoSubject?: string };
 
 function config() {
   const url = process.env.TRAINING_EXERCISES_URL?.replace(/\/$/, "");
@@ -25,7 +30,7 @@ function config() {
   return { url, secret };
 }
 
-async function requestTrainingExercises<T>(body: Record<string, unknown>, unavailableMessage: string) {
+export async function requestTrainingExercises<T>(body: Record<string, unknown>, unavailableMessage: string) {
   const settings = config();
   if (!settings) throw new Error("Training Exercises integration is not configured yet.");
   const response = await fetch(`${settings.url}/api/training-exercises/export`, {
@@ -68,7 +73,13 @@ export async function importTrainingExercisesPlan(input: ImportInput & TrainingE
   const payload = await requestTrainingExercises<{ plan?: ImportedTrainingPlan | null }>({
     username: input.username,
     workspaceName: input.workspaceName,
+    ssoSubject: input.ssoSubject,
     session: { date: input.date, season: input.season, microcycle: input.microcycle, trainingUnit: input.trainingUnit },
   }, "Could not import the matching Training Exercises plan.");
   return exercisesForTraining(payload.plan);
+}
+
+
+export async function updateTrainingExercisesPlayers(input: ImportInput & { updates: Array<{ id: string; expected: { name: string; number: string; position: string; photo: string; active?: boolean }; value: { name: string; number: string; position: string; photo: string; active?: boolean } }>; seasons: string[]; additions?: ImportedTrainingPlayer[]; seasonRenames?: Array<{ from: string; to: string }> }) {
+  return requestTrainingExercises<{ ok: boolean }>({ ...input, action: "update-players" }, "Could not update Training Exercises players.");
 }

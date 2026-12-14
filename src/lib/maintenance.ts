@@ -50,11 +50,15 @@ export async function deleteMaintenance(resource: MaintenanceResource, id: strin
   const { workspace } = await requireManagementWorkspace();
   if (resource === "seasons") {
     await prisma.season.findFirstOrThrow({ where: { id, workspaceId: workspace.id } });
+    const binding = await prisma.trainingSyncBinding.findUnique({ where: { workspaceId: workspace.id } });
+    const snapshot = binding?.seasonSnapshot as Record<string, string> | null | undefined;
+    if (snapshot?.[id]) throw new Error("This season is synchronized with Training Exercises and cannot be deleted automatically.");
     if (await prisma.training.count({ where: { seasonId: id } })) throw new Error("This season is in use and cannot be deleted.");
     await prisma.season.delete({ where: { id } });
     return;
   }
-  await prisma.player.findFirstOrThrow({ where: { id, workspaceId: workspace.id } });
+  const player = await prisma.player.findFirstOrThrow({ where: { id, workspaceId: workspace.id } });
+  if (player.trainingExercisesId) { await prisma.player.update({ where: { id }, data: { active: false } }); return; }
   const [trainings, actions] = await Promise.all([
     prisma.trainingPlayer.count({ where: { playerId: id } }),
     prisma.playerAction.count({ where: { playerId: id } }),
@@ -74,7 +78,9 @@ function seasonData(input: Record<string, unknown>) {
 function playerData(input: Record<string, unknown>) {
   const shirtNumber = input.shirtNumber === "" || input.shirtNumber === null || input.shirtNumber === undefined ? null : Number(input.shirtNumber);
   if (shirtNumber !== null && (!Number.isInteger(shirtNumber) || shirtNumber < 0 || shirtNumber > 999)) throw new Error("Shirt number must be a whole number between 0 and 999.");
-  return { name: requiredName(input.name), shirtNumber, position: optionalText(input.position), active: input.active === undefined ? true : Boolean(input.active) };
+  const photo = input.photoDataUrl;
+  if (photo !== undefined && photo !== null && (typeof photo !== "string" || photo.length > 150000 || (photo !== "" && !/^data:image\/jpeg;base64,[A-Za-z0-9+/=]+$/.test(photo)))) throw new Error("Invalid player photo.");
+  return { name: requiredName(input.name), shirtNumber, position: optionalText(input.position), active: input.active === undefined ? true : Boolean(input.active), ...(photo !== undefined ? { photoDataUrl: photo || null } : {}) };
 }
 
 function requiredName(value: unknown) {
